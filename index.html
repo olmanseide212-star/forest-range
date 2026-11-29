@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="用双手控制虚拟弓箭，在户外靶场观察抛物线轨迹。">
+  <meta name="theme-color" content="#191e19">
+  <link rel="icon" type="image/png" href="/range-icon.png">
+  <title>松林靶场 · Pine Range</title>
+</head>
+<body>
+  <main class="shell">
+    <header class="top">
+      <div class="identity">
+        <span class="brand-mark" aria-hidden="true"><canvas id="logo" width="72" height="72"></canvas></span>
+        <div><div class="wordmark" lang="en">PINE RANGE</div><div class="brand-sub">松林靶场</div></div>
+      </div>
+      <div class="toolbar">
+        <button type="button" class="quiet" id="reset">清空成绩</button>
+        <button type="button" class="primary" id="camera-start">开启摄像头</button>
+      </div>
+    </header>
+
+    <section class="intro" aria-labelledby="title">
+      <div><h1 id="title">户外射箭训练</h1><p>拉弓、预判轨迹，再放箭验证。</p></div>
+      <div class="scores" aria-label="本轮成绩">
+        <div><span>发射</span><strong id="shot-count">00</strong></div>
+        <div><span>累计环数</span><strong id="score-total">00</strong></div>
+        <div><span>最佳</span><strong id="score-best">—</strong></div>
+      </div>
+    </section>
+
+    <div class="layout">
+      <section class="field-card" aria-label="射箭靶场">
+        <div class="field">
+          <canvas id="range" width="1200" height="665" aria-label="射箭靶场，鼠标模式可按住并向左拖动，松手发射" tabindex="0"></canvas>
+          <div class="field-top">
+            <span class="field-tag"><span class="status-dot"></span><span id="mode-label">鼠标练习</span></span>
+            <label class="field-tag toggle"><input type="checkbox" id="trajectory" checked> 轨迹预览</label>
+          </div>
+          <div class="field-bottom"><span id="result" role="status">向左拖动，松手放箭</span><span id="distance">固定圆靶</span></div>
+        </div>
+        <div class="telemetry">
+          <div class="power"><div><span>拉弓力度</span><strong id="power-value">0%</strong></div><progress id="power-bar" max="100" value="0" aria-label="拉弓力度"></progress></div>
+          <div class="readout"><span>瞄准角度</span><strong id="angle-value">+12°</strong></div>
+          <div class="readout"><span>预测命中</span><strong id="prediction">—</strong></div>
+          <div class="readout" title="忽略靶面阻挡，算到箭落地为止"><span>理论射程</span><strong id="range-value">—</strong></div>
+        </div>
+      </section>
+
+      <aside class="controls" aria-labelledby="input-title">
+        <div class="panel-head"><h2 id="input-title">操控</h2><button type="button" class="text-button" id="mouse-mode" hidden>切换鼠标</button></div>
+        <div class="camera-frame">
+          <video id="video" muted playsinline hidden></video>
+          <canvas id="tracking" width="640" height="400" hidden aria-hidden="true"></canvas>
+          <div class="camera-empty" id="camera-empty"><span class="viewfinder" aria-hidden="true"><i></i></span><span>摄像头预览</span></div>
+        </div>
+        <div class="hands" aria-label="手部识别">
+          <div><i id="left-indicator"></i>左手持弓</div><div><i id="right-indicator"></i>右手拉弦</div>
+        </div>
+        <div class="input-status" id="input-status">
+          <strong id="input-state" aria-live="polite">鼠标模式</strong>
+          <p id="input-help">在靶场内按住并向左拖动。拖动方向的反向决定瞄准方向，距离决定力度。</p>
+          <button class="calibrate" type="button" id="calibrate" hidden>记录轻拉</button>
+        </div>
+        <ol class="steps" aria-label="手势操作顺序">
+          <li id="step-nock"><span>1</span><div><strong>捏合搭箭</strong><small>左手竖握，右手用拇指捏食指或中指，靠近左手。</small></div></li>
+          <li id="step-draw"><span>2</span><div><strong>拉弓瞄准</strong><small>右手保持捏合并拉开，左手上下瞄准。</small></div></li>
+          <li id="step-release"><span>3</span><div><strong>张掌放箭</strong><small>右手张开手掌，双手继续留在镜头内。</small></div></li>
+        </ol>
+      </aside>
+    </div>
+    <footer class="footer"><span>轨迹模型 · 恒定重力，忽略空气阻力</span><span>摄像头画面仅在本机处理</span></footer>
+  </main>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

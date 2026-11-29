@@ -1,0 +1,10 @@
+# AI 使用声明
+
+- **Codex** 根据已确定的手势交互方案编写了网页、手势状态机、抛射模型、计分、启动脚本和操作文档，并进行了 Chrome 检查和样例摄像头测试。
+- **OpenAI ImageGen 内置工具**依照下方提示生成户外背景。项目使用经过缩放和 WebP 转换的 `public/meadow.webp`，靶面、弓箭和轨迹由程序绘制。
+- **Google MediaPipe Hand Landmarker** 是程序运行时采用的预训练手部关键点模型。摄像头画面在本机浏览器内推理。
+- **提交者补充**。请按实际情况填写你完成的设计、现场测试、修改内容和相应截图。随附演示中使用的是样例手部画面，真人测试结果应按实测另记。
+
+## ImageGen 提示词
+
+> Use case: stylized-concept. Create one full-bleed wide background plate for a 2D side-view outdoor archery practice videogame. A peaceful alpine meadow at golden hour in a pine valley, stylized high-end hand-painted game environment, soft gouache and cinematic atmospheric perspective, textured but clean color shapes, ochre green grass, warm pale golden sky, distant folded blue sage mountains, pine forest dark on edges. Wide horizontal 2:1 crop-safe composition. A continuous calm grassy clearing occupying bottom quarter, level across entire center width, side-view profile, horizon and mountain silhouettes in upper half, dominant central negative space between 20 and 85 percent width and 35–72 percent height for a game trajectory over subtle terrain. Detailed framing trees at edges only, no objects in the clearing. No people, no animals, no archery equipment, no target, no arrows, no text, no UI, no border, no markings.
