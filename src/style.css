@@ -176,3 +176,43 @@ progress::-webkit-progress-value { background: #f0c46f; border-radius: 20px; }
   .look-controls { bottom: 38px; left: 50%; }
   .range-3d .field { min-height: 263px; }
 }
+
+.scene-picker {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 12px; margin: 0 0 14px;
+}
+.scene-options {
+  display: flex; align-items: stretch; gap: 2px;
+  padding: 3px; border: 1px solid var(--edge); border-radius: 10px; background: #ffffff08;
+}
+.scene-options button, .quality-toggle {
+  min-height: 35px; color: var(--muted); white-space: nowrap;
+  border: 1px solid transparent; background: transparent;
+}
+.scene-options button:hover, .quality-toggle:hover { background: #ffffff10; }
+.scene-options button[aria-pressed="true"] { background: #f4e4be; color: #2c281e; }
+.quality-toggle { border-color: var(--edge); }
+.quality-toggle[aria-pressed="true"] { color: var(--amber); border-color: var(--amber); }
+.range-3d[data-biome="snow"] {
+  --edge: #435765; --muted: #c4d2df; --amber: #c4e0f6; --green: #c4e0f6;
+  background: radial-gradient(ellipse at 14% 2%,#263543,transparent 60%),#172128;
+}
+.range-3d[data-biome="snow"] :is(.field-card,.controls,.scores,.input-status) { background:#222e37; }
+.range-3d[data-biome="snow"] .scene-options button[aria-pressed="true"] { color:#1e2b37; background:#cde3f7; }
+.range-3d[data-biome="snow"] :is(.hands div,.steps li.active) { background:#354554; }
+.range-3d[data-biome="desert"] {
+  --edge:#615042; --muted:#dec7aa; --amber:#f5c384;
+  background:radial-gradient(ellipse at 15% 1%,#443122,transparent 60%),#241d18;
+}
+.range-3d[data-biome="rain"] {
+  --edge:#3c5253; --muted:#bbcfd0; --amber:#a7d1cb; --green:#b4d3cb;
+  background:radial-gradient(ellipse at 15% 1%,#294044,transparent 60%),#182326;
+}
+.range-3d[data-biome="rain"] :is(.field-card,.controls,.scores,.input-status) { background:#233033; }
+.range-3d[data-biome="rain"] .scene-options button[aria-pressed="true"] { color:#203234; background:#bad9d7; }
+.range-3d[data-biome="rain"] :is(.hands div,.steps li.active) { background:#344648; }
+@media (max-width: 520px) {
+  .scene-picker { gap: 5px; }
+  .scene-options button, .quality-toggle { padding: 6px 7px; font-size: 13px; }
+  .range-3d .look-controls { bottom: 36px; }
+}

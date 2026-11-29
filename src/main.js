@@ -1,7 +1,8 @@
 import './style.css';
 import { startCamera } from './camera.js';
 import { createGestureController, pullDistance } from './gestures.js';
-import { createHeadControl } from './head.js';
+import { createHeadControl, downLimit, upLimit, yawLimit } from './head.js';
+import { biomes, biomeKey } from './biomes.js';
 import { createFlight3d, neutralAngle3d } from './physics3d.js';
 import { bounds, clamp, createFlight, H, W } from './physics.js';
 import { createScene, drawLogo } from './scene.js';
@@ -14,14 +15,18 @@ const cameraStart = get('camera-start');
 const mouseMode = get('mouse-mode');
 const calibrationButton = get('calibrate');
 const trajectory = get('trajectory');
-const go3d = new URLSearchParams(location.search).get('view') === '3d';
+const route = new URLSearchParams(location.search);
+const go3d = route.get('view') === '3d';
+const initialBiome = biomeKey(route.get('scene'));
 const toggleView = get('switch-view');
 let draw;
+let scene3d;
 let is3d = false;
 if (go3d) {
   try {
     const { createScene3d } = await import('./scene3d.js');
-    draw = createScene3d(field);
+    scene3d = createScene3d(field, initialBiome);
+    draw = scene3d.draw;
     is3d = true;
   } catch (error) {
     console.warn('3D renderer unavailable', error);
@@ -35,16 +40,14 @@ const controller = createGestureController({ neutralAngle: startAngle, independe
 const head = createHeadControl();
 const simulate = is3d ? createFlight3d : createFlight;
 const mouseHelp = is3d
-  ? '在靶场内向左拖动，松手放箭。A / D 环顾，R 回正。'
+  ? '向左拖动，松手放箭。A / D 左右，W / S 抬头或低头，R 回正。'
   : '在靶场内按住并向左拖动。也可聚焦靶场后用方向键调整、空格放箭。';
 if (is3d) {
   document.body.classList.add('range-3d');
-  document.title = '泥地靶场 · Pine Range';
   toggleView.href = location.pathname;
   toggleView.textContent = '返回 2D';
-  get('title').textContent = '泥地靶场';
-  get('subtitle').textContent = '第一人称 · 左手抬弓，右手拉弦，转头环顾。';
-  get('distance').textContent = '木架圆靶 · 约 12 m';
+  get('subtitle').textContent = '第一人称 · 左手抬弓，右手拉弦，转头与低头查看身体。';
+  get('scene-picker').hidden = false;
   get('head-panel').hidden = false;
   get('look-controls').hidden = false;
   get('input-help').textContent = mouseHelp;
@@ -52,6 +55,35 @@ if (is3d) {
   get('result').textContent = '当前浏览器无法启用 WebGL 2，已切回 2D';
 }
 drawLogo(get('logo'));
+
+if (is3d) {
+  const sceneButtons = [...get('scene-picker').querySelectorAll('[data-scene]')];
+  const quality = get('quality-toggle');
+  let reduced = false;
+  function selectScene(key, updateUrl) {
+    if (updateUrl && document.body.dataset.biome !== key) controller.pauseForSceneChange(performance.now());
+    scene3d.setBiome(key);
+    const { title, environment } = biomes[key];
+    document.body.dataset.biome = key;
+    document.title = title + ' · Pine Range';
+    get('title').textContent = title;
+    get('distance').textContent = environment + ' · 12 m';
+    for (const button of sceneButtons) button.setAttribute('aria-pressed', String(button.dataset.scene === key));
+    if (updateUrl) {
+      const url = new URL(location.href);
+      url.searchParams.set('scene', key);
+      history.replaceState(null, '', url);
+    }
+  }
+  for (const button of sceneButtons) button.addEventListener('click', () => selectScene(button.dataset.scene, true));
+  quality.addEventListener('click', () => {
+    reduced = !reduced;
+    scene3d.setReduced(reduced);
+    quality.textContent = reduced ? '画质 · 流畅' : '画质 · 标准';
+    quality.setAttribute('aria-pressed', String(reduced));
+  });
+  selectScene(initialBiome, false);
+}
 
 let mode = 'mouse';
 let cameraRequest;
@@ -69,6 +101,8 @@ let keyDrawing = false;
 let angle = startAngle;
 let mouseYaw = 0;
 let shownYaw = 0;
+let mousePitch = 0;
+let shownPitch = 0;
 let previewFlight;
 let previewAngle;
 let previewPower;
@@ -127,9 +161,9 @@ function useMouse(message) {
   status(message ? '摄像头提示' : '鼠标模式', message || mouseHelp);
   if (is3d) {
     head.reset();
-    mouseYaw = shownYaw = 0;
+    mouseYaw = shownYaw = mousePitch = shownPitch = 0;
     get('look-controls').hidden = false;
-    text('head-status', '鼠标模式 · A / D 环顾');
+    text('head-status', '鼠标模式 · A / D 左右，W / S 上下');
   }
 }
 
@@ -163,16 +197,17 @@ function promptCalibration(step) {
 }
 
 const headPrompts = {
-  center: ['头部 1 / 3 · 正视', '正视屏幕，保持约 1 秒。'],
-  left: ['头部 2 / 3 · 向左转', '头部轻轻向左转，眼睛看着屏幕，停稳约 1 秒。'],
-  right: ['头部 3 / 3 · 向右转', '头部轻轻向右转，眼睛看着屏幕，停稳约 1 秒。'],
+  center: ['头部 1 / 4 · 正视', '正视屏幕，保持约 1 秒。'],
+  left: ['头部 2 / 4 · 向左转', '头部轻轻向左转，眼睛看着屏幕，停稳约 1 秒。'],
+  right: ['头部 3 / 4 · 向右转', '头部轻轻向右转，眼睛看着屏幕，停稳约 1 秒。'],
+  down: ['头部 4 / 4 · 轻微低头', '先回正，再轻收下巴。眼睛看着屏幕，保持约 1 秒。'],
 };
 
 function beginHeadCalibration() {
   clearDraw();
   mode = 'head';
   head.begin();
-  mouseYaw = shownYaw = 0;
+  mouseYaw = shownYaw = mousePitch = shownPitch = 0;
   calibrationStep = undefined;
   calibrationButton.hidden = true;
   get('look-controls').hidden = true;
@@ -183,14 +218,15 @@ function beginHeadCalibration() {
   status(...headPrompts.center);
 }
 
-function onHeadFrame(yaw, now) {
-  const sample = head.read(yaw, now);
+function onHeadFrame(pose, now) {
+  const sample = head.read(pose, now);
   if (sample.step === 'done') {
     const degrees = Math.round(shownYaw);
-    const direction = degrees < 0 ? '左' : '右';
-    text('head-status', sample.tracked
-      ? (Math.abs(degrees) >= 2 ? direction + ' ' + Math.abs(degrees) + '°' : '已回正')
-      : '人脸暂时丢失 · 保持视角');
+    const elevation = Math.round(shownPitch);
+    const labels = [];
+    if (Math.abs(degrees) >= 2) labels.push((degrees < 0 ? '左 ' : '右 ') + Math.abs(degrees) + '°');
+    if (Math.abs(elevation) >= 2) labels.push((elevation < 0 ? '向上 ' : '向下 ') + Math.abs(elevation) + '°');
+    text('head-status', sample.tracked ? (labels.join(' · ') || '已回正') : '人脸暂时丢失 · 保持视角');
     if (mode === 'head') beginCalibration();
   } else if (mode === 'head' && sample.step) {
     text('head-status', !sample.tracked ? '等待人脸入镜' : sample.holding ? '请保持' : '已识别人脸');
@@ -198,16 +234,19 @@ function onHeadFrame(yaw, now) {
   }
 }
 
-function moveMouseView(change) {
+function moveMouseView(yaw, pitch) {
   if (!is3d || mode !== 'mouse') return;
-  mouseYaw = clamp(mouseYaw + change, -44, 44);
+  mouseYaw = clamp(mouseYaw + yaw, -yawLimit, yawLimit);
+  mousePitch = clamp(mousePitch + pitch, -upLimit, downLimit);
   field.focus({ preventScroll: true });
 }
 
-get('look-left').addEventListener('click', () => moveMouseView(-12));
-get('look-right').addEventListener('click', () => moveMouseView(12));
+get('look-left').addEventListener('click', () => moveMouseView(-12, 0));
+get('look-right').addEventListener('click', () => moveMouseView(12, 0));
+get('look-up').addEventListener('click', () => moveMouseView(0, -17));
+get('look-down').addEventListener('click', () => moveMouseView(0, 17));
 get('reset-view').addEventListener('click', () => {
-  if (mode === 'mouse') moveMouseView(-mouseYaw);
+  if (mode === 'mouse') moveMouseView(-mouseYaw, -mousePitch);
   else if (head.recenter()) text('head-status', '已回正');
 });
 
@@ -372,10 +411,10 @@ mouseMode.addEventListener('click', () => useMouse());
 calibrationButton.addEventListener('click', saveCalibration);
 window.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
-  if (is3d && mode === 'mouse' && (key === 'a' || key === 'd')
+  if (is3d && mode === 'mouse' && ['a','d','w','s'].includes(key)
       && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
-    moveMouseView(key === 'a' ? -9 : 9);
+    moveMouseView(key === 'a' ? -9 : key === 'd' ? 9 : 0, key === 'w' ? -13 : key === 's' ? 13 : 0);
   }
   if (is3d && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey
       && key === 'r' && mode !== 'head') {
@@ -516,9 +555,17 @@ function animate(now) {
   const range = preview ?? active?.flight ?? hit?.flight;
   text('range-value', range ? (is3d ? range.groundRange.toFixed(1) + ' m' : Math.round(range.groundRange) + ' px') : '—');
   if (is3d) {
-    shownYaw = mode === 'mouse' ? shownYaw + (mouseYaw - shownYaw) * .19 : head.frame(now);
+    if (mode === 'mouse') {
+      shownYaw += (mouseYaw - shownYaw) * .19;
+      shownPitch += (mousePitch - shownPitch) * .19;
+    } else {
+      const view = head.frame(now);
+      shownYaw = view.yaw;
+      shownPitch = view.pitch;
+    }
   }
-  draw({ angle, power, loaded, preview: trajectory.checked ? preview : null, active, hit, now, cameraYaw: shownYaw });
+  draw({ angle, power, loaded, preview: trajectory.checked ? preview : null, active, hit, now,
+    cameraYaw: shownYaw, cameraPitch: shownPitch });
   requestAnimationFrame(animate);
 }
 if (draw) requestAnimationFrame(animate);

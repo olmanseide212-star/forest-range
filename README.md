@@ -1,6 +1,6 @@
 # 松林靶场 · Pine Range
 
-这是面向 macOS Chrome 的体感户外靶场，包含 2D 松林靶场和第一人称 3D 泥地靶场。左手竖握持弓，右手用拇指捏食指或中指搭箭、拉开蓄力、张掌放箭。场景有一个固定圆靶，可比较预测轨迹、命中位置和环数。
+这是面向 macOS Chrome 的体感户外靶场，包含 2D 松林靶场，以及泥地、雪地、沙漠和雨中森林四种第一人称 3D 场景。左手竖握持弓，右手用拇指捏食指或中指搭箭、拉开蓄力、张掌放箭。场景有一个固定圆靶，可比较预测轨迹、命中位置和环数。
 
 ## 演示和进度
 
@@ -37,16 +37,16 @@ python3 -m http.server 4387 --bind 127.0.0.1 --directory dist
 
 Chrome 若拒绝访问摄像头，先检查地址栏的网站权限，再检查 macOS「隐私与安全性 → 摄像头」是否允许 Chrome。也可以直接使用鼠标。
 
-## 第一人称 3D 泥地靶场
+## 第一人称 3D 场景
 
-启动后进入 [3D 泥地靶场](http://127.0.0.1:4387/?view=3d)，也可以点页面右上角「泥地 3D」。推荐用 Chrome，3D 场景需要 WebGL 2。
+启动后进入 [第一人称 3D](http://127.0.0.1:4387/?view=3d)，也可以点页面右上角「第一人称 3D」。推荐用 Chrome，3D 场景需要 WebGL 2。场景栏可切换泥地、雪地、沙漠和雨中森林。切换后保留标定、视角、姿势和成绩，每个场景使用相同的弓箭及计分模型。「画质 · 流畅」会减少天气粒子并降低渲染和阴影分辨率。
 
-- **头部标定**。开启摄像头后，依次正视、轻轻左转、轻轻右转，每个动作短暂停稳约一秒。拍摄到的角度只控制视角。在拉弦手遮住脸时，视角保持当前方向，恢复后平滑接回。正视屏幕后可按 R 或点「回正」。
+- **头部标定**。开启摄像头后，依次正视、轻轻左转、轻轻右转、回正后轻微低头，每个动作短暂停稳约一秒。转头和低头控制相机，低头可看到衣服、裤腿和靴子。在拉弦手遮住脸时，视角保持当前方向，恢复后平滑接回。正视屏幕后可按 R 或点「回正」。
 - **双手标定**。接着完成下方四步。抬高或压低左手控制弓的高度和箭的仰角。右手后拉决定力度，张掌发射。
-- **鼠标练习**。用 A / D 键或场景下方按钮环顾，R 回正。在靶场内向左拖动并松手发射。左手抬弓、右手拉弦和头部环顾可以分别验证。
-- **三维轨迹**。前方约 12 米处是木架圆靶。预览和命中共用三维抛射模型，理论射程以米显示。水坑使用随视角变化的近似天空反光。
+- **鼠标练习**。用 A / D 键或场景下方按钮左右看，W / S 键抬头或低头，R 回正。在靶场内向左拖动并松手发射。头部环顾时，弓仍朝之前的方向。
+- **三维轨迹**。前方约 12 米处是木架圆靶。预览和命中共用三维抛射模型，理论射程以米显示。泥地与雨中森林的浅水坑采用近似天空反光。雨中森林还有雨线、落雨涟漪与雾。雪地有积雪和飘雪，沙漠有砂岩和斜阳长影。
 
-手部模型、人脸模型、纹理和 Three.js 随预构建包提供，日常试玩可以离线。已用样例视频在 Chrome 验证头手同时识别，真实摄像头的舒适度和帧率需在实际电脑上试玩。
+手部模型、人脸模型、纹理和 Three.js 随预构建包提供，日常试玩可以离线。已用样例视频在 Chrome 验证头手同时识别，同时打开相机与头手识别时的操作舒适度和帧率需在实际电脑上试玩。
 
 ## 双手标定
 
@@ -71,10 +71,12 @@ Chrome 若拒绝访问摄像头，先检查地址栏的网站权限，再检查 
 - `src/main.js` 页面、标定、输入切换与计分。
 - `src/camera.js` 摄像头与 MediaPipe 推理，`src/gestures.js` 手势判定。
 - `src/physics.js` 和 `src/scene.js` 是 2D 抛射与 Canvas 场景。
-- `src/head.js` 实现三姿势头部标定和相机平滑。 `src/physics3d.js`、`src/terrain3d.js` 和 `src/scene3d.js` 分别实现 3D 抛射、环境和第一人称绘制。
+- `src/head.js` 实现四姿势头部标定和相机平滑。`src/avatar3d.js` 实现身体、靴子和带骨骼的手臂。`src/physics3d.js`、`src/terrain3d.js` 和 `src/scene3d.js` 分别实现 3D 抛射、环境和第一人称绘制。
 - `public/meadow.webp` 户外背景，`public/models` 和 `public/wasm` 为本地推理资源。
 - `npm run dev` 启动 Vite 开发服务器，`npm run build` 将可离线运行的文件生成到 `dist/`。
 
 手部追踪使用 [MediaPipe Hand Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker?tab=Web)。本地模型来自 [Google 的模型下载](https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task)。3D 额外使用 [Face Landmarker 模型](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task)。依赖许可见 `third-party`。
 
 泥地和木板材质来自 Poly Haven 的 [Mud Forest](https://polyhaven.com/a/mud_forest) 和 [Wood Planks Grey](https://polyhaven.com/a/wood_planks_grey)，按 [CC0](https://polyhaven.com/license) 提供。林线贴图及生成提示词见 [AI 使用声明](AI使用声明.md)。
+
+雪地纹理来自 Poly Haven 的 [Snow 01](https://polyhaven.com/a/snow_01)，沙纹来自 [Aerial Beach 01](https://polyhaven.com/a/aerial_beach_01)，均按 [CC0](https://polyhaven.com/license) 提供。覆雪松树贴图的生成提示词见 AI 使用声明。

@@ -1,5 +1,5 @@
 import { describeHands } from './gestures.js';
-import { yawFromFace } from './head.js';
+import { poseFromFace } from './head.js';
 
 const chains = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [5, 9, 10, 11, 12], [9, 13, 14, 15, 16], [13, 17, 18, 19, 20], [17, 0]];
 const videoWidth = 640;
@@ -140,7 +140,7 @@ export async function startCamera(video, overlay, onFrame, onError, signal, onHe
           if (faceDetector && now - lastHeadRead >= 67) {
             lastHeadRead = now;
             const head = faceDetector.detectForVideo(video, now);
-            onHead(yawFromFace(head.facialTransformationMatrixes?.[0]), now);
+            onHead(poseFromFace(head.facialTransformationMatrixes?.[0]), now);
           }
         } else if (Number.isFinite(lastRead) && now - lastRead > 230) {
           lastRead = -Infinity;

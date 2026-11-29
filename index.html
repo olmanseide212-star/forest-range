@@ -16,7 +16,7 @@
         <div><div class="wordmark" lang="en">PINE RANGE</div><div class="brand-sub">松林靶场</div></div>
       </div>
       <div class="toolbar">
-        <a class="view-link quiet" id="switch-view" href="?view=3d">泥地 3D</a>
+        <a class="view-link quiet" id="switch-view" href="?view=3d">第一人称 3D</a>
         <button type="button" class="quiet" id="reset">清空成绩</button>
         <button type="button" class="primary" id="camera-start">开启摄像头</button>
       </div>
@@ -31,6 +31,16 @@
       </div>
     </section>
 
+    <div class="scene-picker" id="scene-picker" hidden>
+      <div class="scene-options" role="group" aria-label="场景">
+        <button type="button" data-scene="mud" aria-pressed="true">泥地</button>
+        <button type="button" data-scene="snow" aria-pressed="false">雪地</button>
+        <button type="button" data-scene="desert" aria-pressed="false">沙漠</button>
+        <button type="button" data-scene="rain" aria-pressed="false">雨中森林</button>
+      </div>
+      <button class="quality-toggle" type="button" id="quality-toggle" aria-pressed="false">画质 · 标准</button>
+    </div>
+
     <div class="layout">
       <section class="field-card" aria-label="射箭靶场">
         <div class="field">
@@ -42,6 +52,8 @@
           <div class="look-controls" id="look-controls" hidden aria-label="鼠标模式环顾">
             <button type="button" id="look-left" aria-label="向左看">A</button>
             <button type="button" id="look-right" aria-label="向右看">D</button>
+            <button type="button" id="look-up" aria-label="抬头">W</button>
+            <button type="button" id="look-down" aria-label="低头">S</button>
           </div>
           <div class="field-bottom"><span id="result" role="status">向左拖动，松手放箭</span><span id="distance">固定圆靶</span></div>
         </div>
@@ -64,7 +76,7 @@
           <div><i id="left-indicator"></i>左手持弓</div><div><i id="right-indicator"></i>右手拉弦</div>
         </div>
         <div class="head-panel" id="head-panel" hidden>
-          <div><strong>头部视角</strong><span id="head-status">鼠标模式 · A / D 环顾</span></div>
+          <div><strong>头部视角</strong><span id="head-status">鼠标模式 · A / D 左右，W / S 上下</span></div>
           <button type="button" class="text-button" id="reset-view">回正</button>
         </div>
         <div class="input-status" id="input-status">

@@ -19,3 +19,14 @@
 ### 松树贴图生成提示词
 
 > Asset for a local first-person rainy forest video game: one single isolated full-height mature Douglas fir, front elevation against genuinely transparent background, alpha cutout, realistic high-detail photographic textured fine evergreen needles and branches, uneven lobes and drooping boughs, straight trunk with visible bark and clear lower exposed trunk. Natural spruce green, neutral diffuse overcast light. Vertical portrait orientation, centered, show whole root base and top, tree fills usable height but is fully inside margins, no terrain, no sky, no shadow on background, no other objects, no text, no border. This will be used as intersecting 3D billboards in a foggy forest.
+
+
+## 雪地、沙漠、雨中森林与第一人称身体
+
+- Codex 实现场景切换、不同环境的材质和光影、雨雪效果、人物衣服和靴子、基于骨骼的双臂，以及向下看的头部标定。
+- OpenAI ImageGen 内置工具生成覆雪松树透明贴图，保存为 `public/terrain/fir-snow.png`。程序在不同三维位置复用这张贴图。
+- 雪地和沙纹来自 Poly Haven 的 CC0 素材，详见 README。
+
+### 覆雪松树贴图生成提示词
+
+> Asset for an original first-person winter woodland 3D game: one single isolated full-height mature Douglas fir with believable heavy soft white snow layered on the top of each dark evergreen bough, front elevation against genuinely transparent background, alpha cutout for realtime rendering as a 3D scene billboard. Realistic photographic needles, rich branch detail, distinct tree silhouette, trunk partly exposed, treetop and base fully visible. Neutral cloudy daylight, no sun glints. Vertical portrait orientation, centered, whole tree visible. No ground, no sky, no bevel, no other trees, no text, no background shadow.

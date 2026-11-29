@@ -76,6 +76,7 @@ export function createGestureController({ neutralAngle = 12, independentLift = f
   let power = 0;
   let calibration;
   let missingSince;
+  let sceneResumeUntil;
 
   function cancel() {
     stage = 'ready';
@@ -85,6 +86,14 @@ export function createGestureController({ neutralAngle = 12, independentLift = f
     openFrames = 0;
     power = 0;
     missingSince = undefined;
+    sceneResumeUntil = undefined;
+  }
+
+  function pauseForSceneChange(now) {
+    if (stage === 'nocked' || stage === 'drawing') {
+      sceneResumeUntil = now + 1600;
+      openFrames = 0;
+    }
   }
 
   function configure(low, high, release) {
@@ -104,7 +113,13 @@ export function createGestureController({ neutralAngle = 12, independentLift = f
   }
 
   function update(hand, now, leftY) {
-    if (!calibration || now - previousTime > 240) cancel();
+    // A heavier scene render can delay camera callbacks. It may only resume
+    // a draw if the next detected frame still shows a deliberate pinch.
+    const resuming = sceneResumeUntil !== undefined && now <= sceneResumeUntil
+      && hand && hand.gap <= calibration.pinchGap;
+    if (sceneResumeUntil !== undefined && !resuming) cancel();
+    sceneResumeUntil = undefined;
+    if (!calibration || (!resuming && now - previousTime > 240)) cancel();
     previousTime = now;
     const aimY = hand?.aimY ?? leftY;
     if (calibration && Number.isFinite(aimY) && openFrames === 0) {
@@ -173,5 +188,5 @@ export function createGestureController({ neutralAngle = 12, independentLift = f
     return { stage, aim, power, shot: false };
   }
 
-  return { configure, update, cancel };
+  return { configure, update, cancel, pauseForSceneChange };
 }

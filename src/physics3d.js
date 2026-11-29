@@ -2,7 +2,7 @@ import { clamp, lerp } from './physics.js';
 
 export const face = { x: 0, y: 1.27, z: -12.6, radius: 0.76 };
 export const shooter = { x: -0.31, y: 1.28, z: -0.76 };
-export const eye = { x: 0, y: 1.72, z: 0.52 };
+export const eye = { x: 0, y: 1.72, z: 0.20 };
 export const neutralAngle3d = 10;
 const gravity = 9.81;
 const directionLength = Math.hypot(face.x - shooter.x, face.z - shooter.z);

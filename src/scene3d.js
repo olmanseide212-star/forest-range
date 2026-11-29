@@ -1,12 +1,14 @@
 import {
   ACESFilmicToneMapping, BackSide, BoxGeometry, BufferGeometry, CanvasTexture,
   CatmullRomCurve3, CircleGeometry, Color, ConeGeometry, CylinderGeometry, DirectionalLight,
-  Float32BufferAttribute, FogExp2, Group, HemisphereLight, Line, LineBasicMaterial,
+  Float32BufferAttribute, FogExp2, Group, HemisphereLight, Line,
   LineDashedMaterial, MeshBasicMaterial, MeshStandardMaterial, PCFSoftShadowMap,
   PerspectiveCamera, RepeatWrapping, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace,
   TextureLoader, TubeGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { buildTerrain, beam, groundHeight, piece, seededRandom } from './terrain3d.js';
+import { createAvatar } from './avatar3d.js';
+import { biomes, biomeKey } from './biomes.js';
 import { bowHeight, eye, face, shooter } from './physics3d.js';
 
 const radians = Math.PI / 180;
@@ -14,7 +16,7 @@ const stick = new BoxGeometry(1, 1, 1);
 const shaft = new CylinderGeometry(1, 1, 1, 8);
 const up = new Vector3(0, 1, 0);
 
-function textureSet(renderer) {
+function textureSet(renderer, biome) {
   const loader = new TextureLoader();
   const prefix = import.meta.env.BASE_URL + 'terrain/';
   function load(filename, isColor = false) {
@@ -24,15 +26,30 @@ function textureSet(renderer) {
     if (isColor) texture.colorSpace = SRGBColorSpace;
     return texture;
   }
-  return { mudColor: load('mud-color.jpg', true), mudNormal: load('mud-normal.jpg'), mudRough: load('mud-rough.jpg'),
-    woodColor: load('wood-color.jpg', true), woodNormal: load('wood-normal.jpg'), fir: load('fir.png', true) };
+  const ground = biome.ground;
+  return {
+    groundColor: load(ground + '-color.jpg', true), groundNormal: load(ground + '-normal.jpg'),
+    groundRough: ground === 'mud' && biome.weather !== 'rain' ? load('mud-rough.jpg') : null,
+    woodColor: load('wood-color.jpg', true), woodNormal: load('wood-normal.jpg'),
+    fir: biome.tree ? load(biome.tree, true) : null,
+  };
 }
 
-function skyAndLight(scene) {
-  scene.background = new Color('#9ca8a3');
-  scene.fog = new FogExp2('#a7b0a6', 0.028);
-  piece(scene, new SphereGeometry(106, 24, 12), new ShaderMaterial({
+function skyAndLight(scene, group, biome, reduced) {
+  scene.background = new Color(biome.fog);
+  scene.fog = new FogExp2(biome.fog, biome.density);
+  const [horizon, zenith, cloudDark, cloudLight] = biome.sky.map(value => new Color(value));
+  const [sunTint, intensity, source] = biome.sun;
+  const lightDirection = new Vector3(source[0], source[1], source[2] + 13).normalize();
+  piece(group, new SphereGeometry(106, 24, 12), new ShaderMaterial({
     side: BackSide, depthWrite: false,
+    uniforms: {
+      horizon: { value: horizon }, zenith: { value: zenith },
+      cloudDark: { value: cloudDark }, cloudLight: { value: cloudLight },
+      lightDirection: { value: lightDirection }, cloudCover: { value: biome.clouds },
+      glow: { value: new Color(sunTint).multiplyScalar(intensity * .14) },
+      disc: { value: Number(biome.ground === 'sand') },
+    },
     vertexShader: `
       varying vec3 direction;
       void main() {
@@ -42,6 +59,8 @@ function skyAndLight(scene) {
     `,
     fragmentShader: `
       varying vec3 direction;
+      uniform vec3 horizon, zenith, cloudDark, cloudLight, lightDirection, glow;
+      uniform float cloudCover, disc;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(112.1, 247.4))) * 43758.54); }
       float noise(vec2 p) {
         vec2 i = floor(p), f = fract(p);
@@ -53,30 +72,32 @@ function skyAndLight(scene) {
         vec3 d = normalize(direction);
         vec2 uv = d.xz / (max(0.0, d.y) + .27);
         float cloud = noise(uv * 2.4) * .54 + noise(uv * 5.4) * .28 + noise(uv * 12.0) * .18;
-        vec3 blue = mix(vec3(.57,.62,.58), vec3(.24,.34,.38), smoothstep(0.0,.80,d.y));
-        vec3 gray = mix(vec3(.40,.44,.43), vec3(.74,.74,.66), smoothstep(.24,.76,cloud));
-        vec3 color = mix(blue, gray, smoothstep(.17,.58,cloud) * smoothstep(-.12,.16,d.y));
-        float glow = pow(max(dot(d,normalize(vec3(-.58,.26,-.78))),0.0), 8.0);
-        color += vec3(.21,.14,.067) * glow;
+        vec3 blue = mix(horizon, zenith, smoothstep(0.0,.8,d.y));
+        vec3 gray = mix(cloudDark, cloudLight, smoothstep(.17,.79,cloud));
+        vec3 color = mix(blue, gray, cloudCover * smoothstep(.13,.58,cloud) * smoothstep(-.12,.19,d.y));
+        float angle = max(dot(d,lightDirection),0.);
+        color += glow * (pow(angle,8.) + .7 * pow(angle,75.));
+        color += disc * smoothstep(.9977,.9987,angle) * vec3(.72,.48,.23);
         gl_FragColor = vec4(color, 1.);
         #include <colorspace_fragment>
       }
     `,
   }), 0, 0, 0, false);
 
-  scene.add(new HemisphereLight('#e2ece7', '#60513f', 2.02));
-  const sun = new DirectionalLight('#ffe6bf', 2.65);
-  sun.position.set(-9, 15, -2);
+  group.add(new HemisphereLight(...biome.hemi));
+  const sun = new DirectionalLight(sunTint, intensity);
+  sun.position.set(...source);
   sun.target.position.set(0, 0, -13);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.mapSize.setScalar(reduced ? 512 : 1024);
   const shadow = sun.shadow.camera;
   shadow.left = shadow.bottom = -17;
   shadow.right = shadow.top = 17;
   shadow.far = 51;
   sun.shadow.normalBias = .047;
   sun.shadow.bias = -.00018;
-  scene.add(sun, sun.target);
+  group.add(sun, sun.target);
+  return sun;
 }
 
 function box(parent, material, size, location) {
@@ -92,32 +113,39 @@ function woodBeam(parent, material, a, b, width, depth = width) {
   return mesh;
 }
 
-function addFences(scene, material) {
+function addFences(scene, material, biome, heightAt) {
   const random = seededRandom(82);
+  const snow = biome.ground === 'snow' ? new MeshStandardMaterial({ color:'#e3edf2',roughness:.90 }) : null;
   for (const side of [-1, 1]) {
     for (let i = 0; i < 11; i++) {
       const z = 2.7 - i * 3.0;
-      const x = side * (3.8 + .10 * Math.sin(i * .9));
-      const floor = groundHeight(x, z);
+      const x = side * (biome.fence + .10 * Math.sin(i * .9));
+      const floor = heightAt(x, z);
       const height = 1.26 + random() * .20;
       const post = box(scene, material, [.19, height, .23], [x, floor + height / 2 - .03, z]);
       post.rotation.z = (random() - .50) * .08;
       post.rotation.y = .09 * (random() - .50);
+      if (snow) box(scene,snow,[.209,.054,.246],[x, floor + height - .012,z]);
       if (i === 10) continue;
       for (const level of [.52, 1.02]) {
         const rail = box(scene, material, [.11, .16, 3.13], [x - side * .10, floor + level, z - 1.47]);
         rail.rotation.x = (random() - .5) * .036;
+        if (snow) {
+          const cap = box(scene,snow,[.123,.035,3.13],[rail.position.x,rail.position.y+.091,rail.position.z]);
+          cap.rotation.x = rail.rotation.x;
+        }
       }
     }
   }
   const x = 2.9, z = -3.65;
-  const y = groundHeight(x, z);
+  const y = heightAt(x, z);
   const crate = new Group();
   crate.position.set(x, y, z);
   crate.rotation.y = -.16;
   box(crate, material, [.78, .65, .66], [0, .33, 0]);
   for (const side of [-1, 1]) box(crate, material, [.086, .70, .035], [side * .31, .34, .35]);
   box(crate, material, [.82, .08, .71], [0, .68, 0]);
+  if (snow) box(crate,snow,[.82,.035,.71],[0,.735,0]);
   scene.add(crate);
   woodBeam(scene, material, [-2.9,.055,-2.48], [-1.98,.04,-2.43], .09, .16);
   woodBeam(scene, material, [1.95,.04,-2.43], [2.92,.05,-2.48], .09, .16);
@@ -200,7 +228,7 @@ function equipBow(scene) {
   const trim = new MeshStandardMaterial({ color: '#c4955e', roughness: .55 });
   const cord = new MeshStandardMaterial({ color: '#d8c9a7', roughness: .92 });
   const glove = new MeshStandardMaterial({ color: '#382d23', roughness: .97 });
-  const sleeve = new MeshStandardMaterial({ color: '#636552', roughness: .99 });
+  const poseBody = createAvatar(scene);
   const outline = [
     [-.54,.17], [-.47,.09], [-.33,-.025], [-.14,-.061],
     [0,-.035], [.14,-.061], [.33,-.025], [.47,.09], [.54,.17],
@@ -219,39 +247,33 @@ function equipBow(scene) {
   const stringParts = [piece(bow, shaft, cord, 0,0,0,false), piece(bow, shaft, cord, 0,0,0,false)];
   const nocked = arrowModel();
   bow.add(nocked);
-  const leftHand = piece(bow,new SphereGeometry(1,14,9),glove,-.02,-.076,.025,false);
-  leftHand.scale.set(.092,.117,.082);
-  const leftSleeve = piece(scene,shaft,sleeve,0,0,0,false);
-  const rightSleeve = piece(scene,shaft,sleeve,0,0,0,false);
-  const rightHand = piece(scene,new SphereGeometry(1,12,8),glove,0,0,0,false);
-  rightHand.scale.set(.087,.093,.083);
   const lowerTip = points[0], upperTip = points.at(-1);
-  const leftAnchor = new Vector3(-.64,.85,.47);
-  const rightAnchor = new Vector3(.35,.82,.61);
+  const gripAnchor = new Vector3(-.005,-.070,.029);
+  const restHand = new Vector3(.29,.96,-.15);
   const gripPosition = new Vector3();
+  const rightHand = restHand.clone();
+  const offset = new Vector3(.048,-.047,.016);
   const stringWorld = new Vector3();
   const drawPoint = new Vector3();
-  return (angle, power, loaded) => {
+  return (angle, power, loaded, now) => {
     bow.position.set(shooter.x,bowHeight(angle),shooter.z);
     bow.rotation.set(angle * radians, -.026, -.055);
+    bow.scale.setScalar(.84);
     drawPoint.set(0, 0, .17 + (loaded ? .12 + power * .38 : 0));
     orientTube(stringParts[0], lowerTip, drawPoint, .004);
     orientTube(stringParts[1], drawPoint, upperTip, .004);
     nocked.visible = loaded;
     nocked.position.set(.01,.002,drawPoint.z - .69);
     bow.updateMatrixWorld();
-    gripPosition.copy(leftHand.position).applyMatrix4(bow.matrixWorld);
-    orientTube(leftSleeve,leftAnchor,gripPosition,.093);
-    rightSleeve.visible = rightHand.visible = loaded;
+    gripPosition.copy(gripAnchor).applyMatrix4(bow.matrixWorld);
     if (loaded) {
-      stringWorld.copy(drawPoint).applyMatrix4(bow.matrixWorld);
-      rightHand.position.copy(stringWorld).add(new Vector3(.04,-.04,.035));
-      orientTube(rightSleeve,rightAnchor,rightHand.position,.092);
-    }
+      rightHand.lerp(stringWorld.copy(drawPoint).applyMatrix4(bow.matrixWorld).add(offset), .68);
+    } else rightHand.lerp(restHand, .22);
+    poseBody(gripPosition, rightHand, now);
   };
 }
 
-export function createScene3d(canvas) {
+export function createScene3d(canvas, initialBiome) {
   const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
   renderer.outputColorSpace = SRGBColorSpace;
@@ -261,20 +283,65 @@ export function createScene3d(canvas) {
   renderer.shadowMap.type = PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   const scene = new Scene();
-  const camera = new PerspectiveCamera(51, 1, .048, 112);
+  const camera = new PerspectiveCamera(55, 1, .043, 112);
   camera.position.set(eye.x, eye.y, eye.z);
   camera.rotation.order = 'YXZ';
-  const textures = textureSet(renderer);
-  skyAndLight(scene);
-  const waterTime = buildTerrain(scene, textures);
-  const wood = new MeshStandardMaterial({
-    color: '#bba386', map: textures.woodColor, normalMap: textures.woodNormal,
-    normalScale: new Vector2(.45,.45), roughness: .92,
-  });
-  addFences(scene, wood);
-  addTarget(scene, wood);
+  const targetWood = new MeshStandardMaterial({ color:'#837050',roughness:.93 });
+  addTarget(scene,targetWood);
   const updateBow = equipBow(scene);
-  renderer.shadowMap.needsUpdate = true;
+  let biomeId;
+  let environment;
+  let updateWeather;
+  let reduced = false;
+  let sun;
+  let width = 0, height = 0;
+  let lastShadow = -Infinity;
+
+  function setBiome(key) {
+    const next = biomeKey(key);
+    if (next === biomeId && environment) return;
+    if (environment) {
+      scene.remove(environment.group);
+      const geometries = new Set();
+      const materials = new Set();
+      environment.group.traverse(item => {
+        if (item.geometry && item.geometry !== stick) geometries.add(item.geometry);
+        if (item.material) materials.add(item.material);
+        if (item.isInstancedMesh) item.dispose();
+      });
+      geometries.forEach(geometry => geometry.dispose());
+      materials.forEach(material => material.dispose());
+      Object.values(environment.textures).forEach(texture => texture?.dispose());
+      sun.shadow.dispose();
+    }
+    biomeId = next;
+    const biome = biomes[next];
+    const group = new Group();
+    scene.add(group);
+    const textures = textureSet(renderer, biome);
+    environment = { group, textures };
+    const heightAt = (x,z) => groundHeight(x,z,biome);
+    sun = skyAndLight(scene,group,biome,reduced);
+    updateWeather = buildTerrain(group,textures,biome,heightAt);
+    const wood = new MeshStandardMaterial({
+      color: biome.weather === 'rain' ? '#9d8d72' : '#bba386',
+      map:textures.woodColor, normalMap:textures.woodNormal,
+      normalScale:new Vector2(.45,.45), roughness:biome.weather === 'rain' ? .69 : .92,
+    });
+    addFences(group,wood,biome,heightAt);
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  function setReduced(value) {
+    reduced = value;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, reduced ? 1 : 1.6));
+    width = 0;
+    sun.shadow.dispose();
+    sun.shadow.map = null;
+    sun.shadow.mapSize.setScalar(reduced ? 512 : 1024);
+    renderer.shadowMap.needsUpdate = true;
+  }
+  setBiome(initialBiome);
 
   const pathGeo = new BufferGeometry().setAttribute('position',new Float32BufferAttribute(new Float32Array(51 * 3),3));
   const trail = new Line(pathGeo, new LineDashedMaterial({
@@ -290,8 +357,7 @@ export function createScene3d(canvas) {
   const direction = new Vector3();
   const defaultAxis = new Vector3(0,0,-1);
   let previousPreview;
-  let width = 0, height = 0;
-  return function draw({ angle, power, loaded, preview, active, hit, now, cameraYaw }) {
+  function draw({ angle, power, loaded, preview, active, hit, now, cameraYaw, cameraPitch }) {
     if (canvas.clientWidth !== width || canvas.clientHeight !== height) {
       width = canvas.clientWidth;
       height = canvas.clientHeight;
@@ -299,9 +365,15 @@ export function createScene3d(canvas) {
       camera.aspect = width / Math.max(1, height);
       camera.updateProjectionMatrix();
     }
-    camera.rotation.set(-.060,-cameraYaw * radians,0);
-    waterTime.value = now / 1000;
-    updateBow(angle, power, loaded);
+    const lean = Math.max(0,cameraPitch) / 68;
+    camera.position.set(eye.x,eye.y - lean*.032,eye.z - lean*.105);
+    camera.rotation.set(-.119 - cameraPitch * radians,-cameraYaw * radians,0);
+    updateWeather(now,reduced ? .46 : 1);
+    updateBow(angle,power,loaded,now);
+    if (now - lastShadow > (reduced ? 190 : 95)) {
+      renderer.shadowMap.needsUpdate = true;
+      lastShadow = now;
+    }
     trail.visible = predictionMarker.visible = Boolean(preview);
     if (preview && preview !== previousPreview) {
       const positions = pathGeo.attributes.position;
@@ -326,5 +398,6 @@ export function createScene3d(canvas) {
       if (impactMark.visible) impactMark.position.set(p.x,p.y,p.z+.017);
     }
     renderer.render(scene,camera);
-  };
+  }
+  return { draw, setBiome, setReduced };
 }
