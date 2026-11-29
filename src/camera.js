@@ -1,9 +1,11 @@
 import { describeHands } from './gestures.js';
+import { yawFromFace } from './head.js';
 
 const chains = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [5, 9, 10, 11, 12], [9, 13, 14, 15, 16], [13, 17, 18, 19, 20], [17, 0]];
 const videoWidth = 640;
 const framePeriod = 1000 / 30;
 let detectorPromise;
+let facePromise;
 
 function getDetector() {
   if (!detectorPromise) {
@@ -32,6 +34,27 @@ function getDetector() {
   return detectorPromise;
 }
 
+function getFaceDetector() {
+  if (!facePromise) {
+    facePromise = (async () => {
+      const { FilesetResolver, FaceLandmarker } = await import('@mediapipe/tasks-vision');
+      const base = import.meta.env.BASE_URL;
+      const vision = await FilesetResolver.forVisionTasks(base + 'wasm');
+      const model = { modelAssetPath: base + 'models/face_landmarker.task' };
+      return FaceLandmarker.createFromOptions(vision, {
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        outputFacialTransformationMatrixes: true,
+        baseOptions: { ...model, delegate: 'CPU' },
+      });
+    })().catch(error => {
+      facePromise = null;
+      throw error;
+    });
+  }
+  return facePromise;
+}
+
 function paintHand(context, hand, width, height, color) {
   if (!hand) return;
   context.strokeStyle = color;
@@ -54,7 +77,7 @@ function paintHand(context, hand, width, height, color) {
   }
 }
 
-export async function startCamera(video, overlay, onFrame, onError, signal) {
+export async function startCamera(video, overlay, onFrame, onError, signal, onHead) {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('摄像头需要通过本机网页地址开启。可以先用鼠标练习。');
   }
@@ -79,12 +102,15 @@ export async function startCamera(video, overlay, onFrame, onError, signal) {
     await video.play();
     const detector = await getDetector();
     signal.throwIfAborted();
+    const faceDetector = onHead ? await getFaceDetector() : null;
+    signal.throwIfAborted();
     const context = overlay.getContext('2d');
     overlay.width = video.videoWidth;
     overlay.height = video.videoHeight;
     const aspect = overlay.width / overlay.height;
     let lastFrame = -1;
     let lastRead = -Infinity;
+    let lastHeadRead = -Infinity;
     function fail(error) {
       if (stopped) return;
       stop();
@@ -110,11 +136,17 @@ export async function startCamera(video, overlay, onFrame, onError, signal) {
           context.clearRect(0, 0, overlay.width, overlay.height);
           paintHand(context, left, overlay.width, overlay.height, '#b9f5a7');
           paintHand(context, right, overlay.width, overlay.height, '#ffcf75');
-          onFrame(Boolean(left), Boolean(right), describeHands(left, right, aspect), now);
+          onFrame(Boolean(left), Boolean(right), describeHands(left, right, aspect), now, left?.[9].y);
+          if (faceDetector && now - lastHeadRead >= 67) {
+            lastHeadRead = now;
+            const head = faceDetector.detectForVideo(video, now);
+            onHead(yawFromFace(head.facialTransformationMatrixes?.[0]), now);
+          }
         } else if (Number.isFinite(lastRead) && now - lastRead > 230) {
           lastRead = -Infinity;
           context.clearRect(0, 0, overlay.width, overlay.height);
           onFrame(false, false, null, now);
+          onHead?.(null, now);
         }
         animation = requestAnimationFrame(tick);
       } catch (error) {

@@ -25,25 +25,30 @@ function palmScale(hand, frameAspect) {
   );
 }
 
-function isUprightGrip(hand, frameAspect) {
+function isUprightGrip(hand, frameAspect, extendedCount) {
   const wristToKnuckle = distance(hand[0], hand[9], frameAspect);
   const knuckleSpan = distance(hand[5], hand[17], frameAspect);
   const fingersUp = hand[0].y - hand[9].y > wristToKnuckle * 0.45;
   const thumbSideUp = hand[17].y - hand[5].y > knuckleSpan * 0.45;
-  return (fingersUp || thumbSideUp)
-    && extendedFingers(hand, frameAspect, palmScale(hand, frameAspect)) <= 1;
+  return (fingersUp || thumbSideUp) && extendedCount <= 1;
 }
 
 export function describeHands(left, right, frameAspect) {
   if (!left || !right) return null;
   const palmWidth = palmScale(right, frameAspect);
-  const gap = Math.min(
-    distance(right[4], right[8], frameAspect),
-    distance(right[4], right[12], frameAspect),
-  ) / palmWidth;
+  const leftScale = palmScale(left, frameAspect);
+  const leftExtended = extendedFingers(left, frameAspect, leftScale);
+  const indexGap = distance(right[4], right[8], frameAspect);
+  const middleGap = distance(right[4], right[12], frameAspect);
+  const finger = right[indexGap < middleGap ? 8 : 12];
+  const pinchPoint = { x: (right[4].x + finger.x) / 2, y: (right[4].y + finger.y) / 2 };
+  const contactDistance = Math.min(...[5, 9, 17].map(i => distance(pinchPoint, left[i], frameAspect)));
   return {
-    grip: isUprightGrip(left, frameAspect),
-    gap,
+    grip: isUprightGrip(left, frameAspect, leftExtended),
+    leftOpen: leftExtended >= 3,
+    leftScale,
+    contactDistance,
+    gap: Math.min(indexGap, middleGap) / palmWidth,
     openFingers: extendedFingers(right, frameAspect, palmWidth) >= 3,
     pullX: (right[9].x - left[9].x) * frameAspect,
     pullY: right[9].y - left[9].y,
@@ -51,30 +56,39 @@ export function describeHands(left, right, frameAspect) {
   };
 }
 
-export function pullDistance(low, high) {
-  return Math.hypot(high.pullX - low.pullX, high.pullY - low.pullY);
+function drawDeltaY(low, high, independentLift) {
+  return high.pullY - low.pullY + (independentLift ? high.aimY - low.aimY : 0);
 }
 
-export function createGestureController() {
+export function pullDistance(low, high, independentLift = false) {
+  return Math.hypot(high.pullX - low.pullX, drawDeltaY(low, high, independentLift));
+}
+
+export function createGestureController({ neutralAngle = 12, independentLift = false } = {}) {
   let stage = 'ready';
   let previousTime = -Infinity;
-  let pinchedFrames = 0;
+  let nockFrames = 0;
+  let lastNockFrame = -Infinity;
+  let lastGripFrame = -Infinity;
+  let nockPull = 0;
   let openFrames = 0;
-  let aim = 12;
+  let aim = neutralAngle;
   let power = 0;
   let calibration;
   let missingSince;
 
   function cancel() {
     stage = 'ready';
-    pinchedFrames = 0;
+    nockFrames = 0;
+    lastNockFrame = lastGripFrame = -Infinity;
+    nockPull = 0;
     openFrames = 0;
     power = 0;
     missingSince = undefined;
   }
 
   function configure(low, high, release) {
-    const span = pullDistance(low, high);
+    const span = pullDistance(low, high, independentLift);
     const tightGap = Math.max(low.gap, high.gap);
     calibration = {
       low,
@@ -82,22 +96,27 @@ export function createGestureController() {
       openGap: lerp(tightGap, release.gap, 0.68),
       span,
       axisX: (high.pullX - low.pullX) / span,
-      axisY: (high.pullY - low.pullY) / span,
+      axisY: drawDeltaY(low, high, independentLift) / span,
     };
-    aim = 12;
+    aim = neutralAngle;
     previousTime = -Infinity;
     cancel();
   }
 
-  function update(hand, now) {
+  function update(hand, now, leftY) {
     if (!calibration || now - previousTime > 240) cancel();
     previousTime = now;
+    const aimY = hand?.aimY ?? leftY;
+    if (calibration && Number.isFinite(aimY) && openFrames === 0) {
+      const adjusted = clamp(neutralAngle + (calibration.low.aimY - aimY) * 128, bounds.min, bounds.max);
+      aim = lerp(aim, adjusted, 0.32);
+    }
     if (!hand) {
       if (stage !== 'ready') {
         missingSince ??= now;
         if (now - missingSince >= 150) cancel();
-      } else {
-        pinchedFrames = 0;
+      } else if (now - lastNockFrame > 110) {
+        nockFrames = 0;
       }
       openFrames = 0;
       return { stage: stage === 'ready' ? 'lost' : 'pending', aim, power: 0, shot: false };
@@ -105,24 +124,38 @@ export function createGestureController() {
     if (!calibration) return { stage, aim, power, shot: false };
     const pinched = hand.gap <= calibration.pinchGap;
     const open = hand.openFingers && hand.gap >= calibration.openGap;
+    const heldPinch = !open
+      && hand.gap <= Math.min(calibration.pinchGap + 0.10, calibration.openGap - 0.04);
     if (missingSince !== undefined) {
       // A reacquired open hand cannot be counted as an intentional release.
       if (!pinched || now - missingSince >= 150) cancel();
       missingSince = undefined;
     }
 
-    const adjusted = clamp(12 + (calibration.low.aimY - hand.aimY) * 128, bounds.min, bounds.max);
-    if (openFrames === 0) aim = lerp(aim, adjusted, 0.32);
+    const alongPull = (hand.pullX - calibration.low.pullX) * calibration.axisX
+      + drawDeltaY(calibration.low, hand, independentLift) * calibration.axisY;
 
     if (stage === 'ready') {
-      const closeEnough = pullDistance(calibration.low, hand) < calibration.span * 0.28;
-      pinchedFrames = hand.grip && pinched && closeEnough ? pinchedFrames + 1 : 0;
-      if (pinchedFrames >= 3) stage = 'nocked';
-    } else if (pinched) {
+      if (hand.grip) lastGripFrame = now;
+      if (hand.leftOpen) lastGripFrame = -Infinity;
+      const gripping = now - lastGripFrame <= 150;
+      const near = alongPull <= calibration.span * 0.48
+        && (pullDistance(calibration.low, hand) <= Math.max(calibration.span * 0.34, hand.leftScale)
+          || hand.contactDistance <= hand.leftScale * 0.9);
+      const nockHint = !gripping ? 'grip' : !heldPinch ? 'pinch' : !near ? 'distance' : 'hold';
+      if (open || hand.leftOpen || !near || now - lastNockFrame > 110) nockFrames = 0;
+      if (nockHint === 'hold') {
+        lastNockFrame = now;
+        if (++nockFrames >= 3) {
+          nockPull = alongPull;
+          stage = 'nocked';
+        }
+      }
+      return { stage, aim, power, shot: false, nockHint };
+    }
+    if (heldPinch) {
       openFrames = 0;
-      const alongPull = (hand.pullX - calibration.low.pullX) * calibration.axisX
-        + (hand.pullY - calibration.low.pullY) * calibration.axisY;
-      const measured = clamp(alongPull / calibration.span, 0, 1);
+      const measured = clamp((alongPull - nockPull) / (calibration.span - nockPull), 0, 1);
       power = lerp(power, measured, 0.44);
       stage = power >= 0.17 ? 'drawing' : 'nocked';
     } else if (open) {

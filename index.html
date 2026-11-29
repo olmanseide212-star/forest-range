@@ -16,13 +16,14 @@
         <div><div class="wordmark" lang="en">PINE RANGE</div><div class="brand-sub">松林靶场</div></div>
       </div>
       <div class="toolbar">
+        <a class="view-link quiet" id="switch-view" href="?view=3d">泥地 3D</a>
         <button type="button" class="quiet" id="reset">清空成绩</button>
         <button type="button" class="primary" id="camera-start">开启摄像头</button>
       </div>
     </header>
 
     <section class="intro" aria-labelledby="title">
-      <div><h1 id="title">户外射箭训练</h1><p>拉弓、预判轨迹，再放箭验证。</p></div>
+      <div><h1 id="title">户外射箭训练</h1><p id="subtitle">拉弓、预判轨迹，再放箭验证。</p></div>
       <div class="scores" aria-label="本轮成绩">
         <div><span>发射</span><strong id="shot-count">00</strong></div>
         <div><span>累计环数</span><strong id="score-total">00</strong></div>
@@ -37,6 +38,10 @@
           <div class="field-top">
             <span class="field-tag"><span class="status-dot"></span><span id="mode-label">鼠标练习</span></span>
             <label class="field-tag toggle"><input type="checkbox" id="trajectory" checked> 轨迹预览</label>
+          </div>
+          <div class="look-controls" id="look-controls" hidden aria-label="鼠标模式环顾">
+            <button type="button" id="look-left" aria-label="向左看">A</button>
+            <button type="button" id="look-right" aria-label="向右看">D</button>
           </div>
           <div class="field-bottom"><span id="result" role="status">向左拖动，松手放箭</span><span id="distance">固定圆靶</span></div>
         </div>
@@ -57,6 +62,10 @@
         </div>
         <div class="hands" aria-label="手部识别">
           <div><i id="left-indicator"></i>左手持弓</div><div><i id="right-indicator"></i>右手拉弦</div>
+        </div>
+        <div class="head-panel" id="head-panel" hidden>
+          <div><strong>头部视角</strong><span id="head-status">鼠标模式 · A / D 环顾</span></div>
+          <button type="button" class="text-button" id="reset-view">回正</button>
         </div>
         <div class="input-status" id="input-status">
           <strong id="input-state" aria-live="polite">鼠标模式</strong>

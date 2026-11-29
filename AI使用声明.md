@@ -8,3 +8,14 @@
 ## ImageGen 提示词
 
 > Use case: stylized-concept. Create one full-bleed wide background plate for a 2D side-view outdoor archery practice videogame. A peaceful alpine meadow at golden hour in a pine valley, stylized high-end hand-painted game environment, soft gouache and cinematic atmospheric perspective, textured but clean color shapes, ochre green grass, warm pale golden sky, distant folded blue sage mountains, pine forest dark on edges. Wide horizontal 2:1 crop-safe composition. A continuous calm grassy clearing occupying bottom quarter, level across entire center width, side-view profile, horizon and mountain silhouettes in upper half, dominant central negative space between 20 and 85 percent width and 35–72 percent height for a game trajectory over subtle terrain. Detailed framing trees at edges only, no objects in the clearing. No people, no animals, no archery equipment, no target, no arrows, no text, no UI, no border, no markings.
+
+
+## 第一人称 3D 泥地靶场
+
+- Codex 编写了 Three.js 场景、头部标定和视角控制、3D 抛射命中判定、弓和靶面模型，并用样例视频验证功能。
+- OpenAI ImageGen 内置工具生成单棵树的透明贴图，保存为 `public/terrain/fir.png`。程序将它放在不同深度的 3D 林线位置。
+- 泥地和木板来自 Poly Haven 的 CC0 素材，详见 README。头部追踪使用 Google 的 MediaPipe Face Landmarker。
+
+### 松树贴图生成提示词
+
+> Asset for a local first-person rainy forest video game: one single isolated full-height mature Douglas fir, front elevation against genuinely transparent background, alpha cutout, realistic high-detail photographic textured fine evergreen needles and branches, uneven lobes and drooping boughs, straight trunk with visible bark and clear lower exposed trunk. Natural spruce green, neutral diffuse overcast light. Vertical portrait orientation, centered, show whole root base and top, tree fills usable height but is fully inside margins, no terrain, no sky, no shadow on background, no other objects, no text, no border. This will be used as intersecting 3D billboards in a foggy forest.

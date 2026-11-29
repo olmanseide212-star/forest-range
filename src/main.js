@@ -1,6 +1,8 @@
 import './style.css';
 import { startCamera } from './camera.js';
 import { createGestureController, pullDistance } from './gestures.js';
+import { createHeadControl } from './head.js';
+import { createFlight3d, neutralAngle3d } from './physics3d.js';
 import { bounds, clamp, createFlight, H, W } from './physics.js';
 import { createScene, drawLogo } from './scene.js';
 
@@ -12,8 +14,43 @@ const cameraStart = get('camera-start');
 const mouseMode = get('mouse-mode');
 const calibrationButton = get('calibrate');
 const trajectory = get('trajectory');
-const controller = createGestureController();
-const draw = createScene(field, import.meta.env.BASE_URL + 'meadow.webp');
+const go3d = new URLSearchParams(location.search).get('view') === '3d';
+const toggleView = get('switch-view');
+let draw;
+let is3d = false;
+if (go3d) {
+  try {
+    const { createScene3d } = await import('./scene3d.js');
+    draw = createScene3d(field);
+    is3d = true;
+  } catch (error) {
+    console.warn('3D renderer unavailable', error);
+    // A WebGL context cannot be replaced by a 2D context on the same canvas.
+    location.replace(location.pathname + '?webgl=unavailable');
+  }
+}
+if (!draw && !go3d) draw = createScene(field, import.meta.env.BASE_URL + 'meadow.webp');
+const startAngle = is3d ? neutralAngle3d : 12;
+const controller = createGestureController({ neutralAngle: startAngle, independentLift: is3d });
+const head = createHeadControl();
+const simulate = is3d ? createFlight3d : createFlight;
+const mouseHelp = is3d
+  ? '在靶场内向左拖动，松手放箭。A / D 环顾，R 回正。'
+  : '在靶场内按住并向左拖动。也可聚焦靶场后用方向键调整、空格放箭。';
+if (is3d) {
+  document.body.classList.add('range-3d');
+  document.title = '泥地靶场 · Pine Range';
+  toggleView.href = location.pathname;
+  toggleView.textContent = '返回 2D';
+  get('title').textContent = '泥地靶场';
+  get('subtitle').textContent = '第一人称 · 左手抬弓，右手拉弦，转头环顾。';
+  get('distance').textContent = '木架圆靶 · 约 12 m';
+  get('head-panel').hidden = false;
+  get('look-controls').hidden = false;
+  get('input-help').textContent = mouseHelp;
+} else if (new URLSearchParams(location.search).has('webgl')) {
+  get('result').textContent = '当前浏览器无法启用 WebGL 2，已切回 2D';
+}
 drawLogo(get('logo'));
 
 let mode = 'mouse';
@@ -25,10 +62,16 @@ let firstSample;
 let fullSample;
 let steadySince;
 let gestureStage = 'ready';
+let nockHint;
 let wasTracked = false;
 let pointer;
 let keyDrawing = false;
-let angle = 12;
+let angle = startAngle;
+let mouseYaw = 0;
+let shownYaw = 0;
+let previewFlight;
+let previewAngle;
+let previewPower;
 let power = 0;
 let loaded = false;
 let active;
@@ -62,6 +105,7 @@ function clearDraw() {
   power = 0;
   controller.cancel();
   gestureStage = 'ready';
+  nockHint = undefined;
 }
 
 function useMouse(message) {
@@ -80,7 +124,13 @@ function useMouse(message) {
   tracking.hidden = true;
   text('mode-label', '鼠标练习');
   if (!active && !hit) text('result', '向左拖动，松手放箭');
-  status(message ? '摄像头提示' : '鼠标模式', message || '在靶场内按住并向左拖动。也可聚焦靶场后用方向键调整、空格放箭。');
+  status(message ? '摄像头提示' : '鼠标模式', message || mouseHelp);
+  if (is3d) {
+    head.reset();
+    mouseYaw = shownYaw = 0;
+    get('look-controls').hidden = false;
+    text('head-status', '鼠标模式 · A / D 环顾');
+  }
 }
 
 function cameraError(error) {
@@ -112,6 +162,55 @@ function promptCalibration(step) {
   status(title, help, highlight);
 }
 
+const headPrompts = {
+  center: ['头部 1 / 3 · 正视', '正视屏幕，保持约 1 秒。'],
+  left: ['头部 2 / 3 · 向左转', '头部轻轻向左转，眼睛看着屏幕，停稳约 1 秒。'],
+  right: ['头部 3 / 3 · 向右转', '头部轻轻向右转，眼睛看着屏幕，停稳约 1 秒。'],
+};
+
+function beginHeadCalibration() {
+  clearDraw();
+  mode = 'head';
+  head.begin();
+  mouseYaw = shownYaw = 0;
+  calibrationStep = undefined;
+  calibrationButton.hidden = true;
+  get('look-controls').hidden = true;
+  cameraStart.textContent = '重新标定';
+  text('mode-label', '头部标定');
+  text('result', '按右侧提示完成头部标定');
+  text('head-status', '等待人脸入镜');
+  status(...headPrompts.center);
+}
+
+function onHeadFrame(yaw, now) {
+  const sample = head.read(yaw, now);
+  if (sample.step === 'done') {
+    const degrees = Math.round(shownYaw);
+    const direction = degrees < 0 ? '左' : '右';
+    text('head-status', sample.tracked
+      ? (Math.abs(degrees) >= 2 ? direction + ' ' + Math.abs(degrees) + '°' : '已回正')
+      : '人脸暂时丢失 · 保持视角');
+    if (mode === 'head') beginCalibration();
+  } else if (mode === 'head' && sample.step) {
+    text('head-status', !sample.tracked ? '等待人脸入镜' : sample.holding ? '请保持' : '已识别人脸');
+    status(...headPrompts[sample.step]);
+  }
+}
+
+function moveMouseView(change) {
+  if (!is3d || mode !== 'mouse') return;
+  mouseYaw = clamp(mouseYaw + change, -44, 44);
+  field.focus({ preventScroll: true });
+}
+
+get('look-left').addEventListener('click', () => moveMouseView(-12));
+get('look-right').addEventListener('click', () => moveMouseView(12));
+get('reset-view').addEventListener('click', () => {
+  if (mode === 'mouse') moveMouseView(-mouseYaw);
+  else if (head.recenter()) text('head-status', '已回正');
+});
+
 function beginCalibration() {
   clearDraw();
   mode = 'calibration';
@@ -131,7 +230,7 @@ function eligibleSample(pose) {
       && pullDistance(fullSample, pose) <= tolerance;
   }
   return pose.gap < 0.52
-    && (calibrationStep === 'near' || pullDistance(firstSample, pose) >= 0.10);
+    && (calibrationStep === 'near' || pullDistance(firstSample, pose, is3d) >= 0.10);
 }
 
 function saveCalibration() {
@@ -149,7 +248,7 @@ function saveCalibration() {
     return;
   }
   if (calibrationStep === 'far') {
-    if (pullDistance(firstSample, sample) < 0.10) return;
+    if (pullDistance(firstSample, sample, is3d) < 0.10) return;
     fullSample = sample;
     promptCalibration('open');
     return;
@@ -158,24 +257,32 @@ function saveCalibration() {
   calibrationStep = 'trial';
   calibrationButton.hidden = true;
   mode = 'camera';
-  angle = 12;
+  angle = startAngle;
   text('mode-label', '标定试射');
   text('result', '回到轻拉位置，试射一箭');
   messageForPose('ready');
   wasTracked = false;
 }
 
-function messageForPose(stage) {
+const nockHints = {
+  grip: '左手像握住竖直把手一样握弓，保持在镜头内。',
+  pinch: '右手收紧拇指和食指或中指，再靠近左手。',
+  distance: '已看到捏合。把右手指尖再靠近左手，留一点缝让镜头看到两只手。',
+  hold: '两手位置已对齐，短暂停稳即可搭箭。',
+};
+
+function messageForPose(stage, hint) {
   if (stage === 'nocked') {
     status('已搭箭', '右手保持捏合，沿标定方向朝右肩后拉。', 'draw');
     text('result', '已搭箭 · 拉开右手');
   } else if (stage === 'drawing') {
     status('拉弓中', '左手上下调整角度。准备好后张开右手手掌。', 'release');
     text('result', '瞄准中 · 张开右手放箭');
-  } else status('等待搭箭', '左手像握竖直把手一样握住。右手用拇指捏食指或中指，靠近左手。', 'nock');
+  } else status('等待搭箭', nockHints[hint]
+    ?? '左手竖握，右手捏住拇指和食指或中指，再靠近左手。', 'nock');
 }
 
-function onCameraFrame(left, right, pose, now) {
+function onCameraFrame(left, right, pose, now, leftY) {
   hands(left, right);
   if (mode === 'calibration') {
     if (!currentHands || now - currentHands.time > 220) {
@@ -202,7 +309,7 @@ function onCameraFrame(left, right, pose, now) {
     controller.cancel();
     return;
   }
-  const update = controller.update(pose, now);
+  const update = controller.update(pose, now, is3d ? leftY : undefined);
   angle = update.aim;
   power = update.power;
   loaded = update.stage === 'nocked' || update.stage === 'drawing';
@@ -221,20 +328,23 @@ function onCameraFrame(left, right, pose, now) {
     fire(update.aim, update.power, calibrationStep === 'trial');
     status('已放箭', '等箭命中或落地后，再搭下一箭。', 'release');
     gestureStage = 'released';
-  } else if (!wasTracked || update.stage !== gestureStage) {
+  } else if (!wasTracked || update.stage !== gestureStage
+      || (update.stage === 'ready' && update.nockHint !== nockHint)) {
     if (gestureStage === 'pending' && update.stage === 'ready') text('result', '跟踪中断，已取消蓄力');
     if (calibrationStep === 'trial' && gestureStage === 'nocked' && update.stage === 'ready') {
       text('result', '试射未完成 · 搭箭后先拉开，再张掌');
     }
-    messageForPose(update.stage);
+    messageForPose(update.stage, update.nockHint);
     gestureStage = update.stage;
+    nockHint = update.nockHint;
   }
   wasTracked = true;
 }
 
 cameraStart.addEventListener('click', async () => {
-  if (mode === 'camera' || mode === 'calibration') {
-    beginCalibration();
+  if (mode === 'camera' || mode === 'calibration' || mode === 'head') {
+    if (is3d) beginHeadCalibration();
+    else beginCalibration();
     return;
   }
   clearDraw();
@@ -246,13 +356,14 @@ cameraStart.addEventListener('click', async () => {
   cameraRequest = new AbortController();
   const request = cameraRequest;
   try {
-    await startCamera(video, tracking, onCameraFrame, cameraError, request.signal);
+    await startCamera(video, tracking, onCameraFrame, cameraError, request.signal, is3d ? onHeadFrame : undefined);
     if (cameraRequest !== request || request.signal.aborted) return;
     get('camera-empty').hidden = true;
     video.hidden = false;
     tracking.hidden = false;
     cameraStart.disabled = false;
-    beginCalibration();
+    if (is3d) beginHeadCalibration();
+    else beginCalibration();
   } catch (error) {
     if (!request.signal.aborted) cameraError(error);
   }
@@ -260,6 +371,16 @@ cameraStart.addEventListener('click', async () => {
 mouseMode.addEventListener('click', () => useMouse());
 calibrationButton.addEventListener('click', saveCalibration);
 window.addEventListener('keydown', event => {
+  const key = event.key.toLowerCase();
+  if (is3d && mode === 'mouse' && (key === 'a' || key === 'd')
+      && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    moveMouseView(key === 'a' ? -9 : 9);
+  }
+  if (is3d && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey
+      && key === 'r' && mode !== 'head') {
+    get('reset-view').click();
+  }
   if (mode === 'calibration' && !event.repeat && event.key === 'Enter') {
     event.preventDefault();
     saveCalibration();
@@ -291,7 +412,7 @@ get('reset').addEventListener('click', () => {
 
 function fire(releaseAngle, releasePower, trial = false) {
   if (active) return;
-  active = { flight: createFlight(releaseAngle, releasePower), started: performance.now(), trial };
+  active = { flight: simulate(releaseAngle, releasePower), started: performance.now(), trial };
   hit = undefined;
   loaded = false;
   power = 0;
@@ -378,7 +499,14 @@ function animate(now) {
       text('result', flight.rings ? '命中 · ' + flight.rings + ' 环' : '脱靶 · 试着调整力度或角度');
     }
   }
-  const preview = loaded && power >= 0.17 ? createFlight(angle, power) : null;
+  if (loaded && power >= 0.17) {
+    if (!previewFlight || previewAngle !== angle || previewPower !== power) {
+      previewFlight = simulate(angle, power);
+      previewAngle = angle;
+      previewPower = power;
+    }
+  } else previewFlight = null;
+  const preview = previewFlight;
   const percent = Math.round(power * 100);
   get('power-bar').value = percent;
   text('power-value', percent + '%');
@@ -386,8 +514,11 @@ function animate(now) {
   text('angle-value', (rounded > 0 ? '+' : '') + rounded + '°');
   text('prediction', preview ? (preview.rings ? preview.rings + ' 环' : '脱靶') : '—');
   const range = preview ?? active?.flight ?? hit?.flight;
-  text('range-value', range ? Math.round(range.groundRange) + ' px' : '—');
-  draw({ angle, power, loaded, preview: trajectory.checked ? preview : null, active, hit, now });
+  text('range-value', range ? (is3d ? range.groundRange.toFixed(1) + ' m' : Math.round(range.groundRange) + ' px') : '—');
+  if (is3d) {
+    shownYaw = mode === 'mouse' ? shownYaw + (mouseYaw - shownYaw) * .19 : head.frame(now);
+  }
+  draw({ angle, power, loaded, preview: trajectory.checked ? preview : null, active, hit, now, cameraYaw: shownYaw });
   requestAnimationFrame(animate);
 }
-requestAnimationFrame(animate);
+if (draw) requestAnimationFrame(animate);
