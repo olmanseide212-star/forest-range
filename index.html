@@ -79,6 +79,20 @@
           <div><strong>头部视角</strong><span id="head-status">鼠标模式 · A / D 左右，W / S 上下</span></div>
           <button type="button" class="text-button" id="reset-view">回正</button>
         </div>
+        <div class="calibration-options">
+          <label for="calibration-plan">摄像头启动方式</label>
+          <select id="calibration-plan">
+            <option value="full">重新完整标定</option>
+            <option value="resume" disabled>使用上次标定</option>
+            <option value="head" disabled>仅重标头部</option>
+            <option value="hands" disabled>仅重标手部</option>
+          </select>
+          <p id="saved-calibration">首次使用需完成标定；通过试射后自动保存在本浏览器。</p>
+        </div>
+        <div class="head-settings" id="head-settings" hidden>
+          <label>左右灵敏度 <input id="yaw-sensitivity" type="range" min="0.5" max="1.5" step="0.1" value="1"><output id="yaw-setting">1.0×</output></label>
+          <label>上下灵敏度 <input id="pitch-sensitivity" type="range" min="0.5" max="1.5" step="0.1" value="1"><output id="pitch-setting">1.0×</output></label>
+        </div>
         <div class="input-status" id="input-status">
           <strong id="input-state" aria-live="polite">鼠标模式</strong>
           <p id="input-help">在靶场内按住并向左拖动。拖动方向的反向决定瞄准方向，距离决定力度。</p>

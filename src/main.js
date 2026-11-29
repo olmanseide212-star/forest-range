@@ -2,6 +2,7 @@ import './style.css';
 import { startCamera } from './camera.js';
 import { createGestureController, pullDistance } from './gestures.js';
 import { createHeadControl, downLimit, upLimit, yawLimit } from './head.js';
+import { loadCalibration, storeCalibration, cameraSignature, sameCamera } from './calibration-store.js';
 import { biomes, biomeKey } from './biomes.js';
 import { createFlight3d, neutralAngle3d } from './physics3d.js';
 import { bounds, clamp, createFlight, H, W } from './physics.js';
@@ -113,6 +114,68 @@ let hit;
 let shots = 0;
 let total = 0;
 let best = null;
+let saved = loadCalibration(is3d);
+let handProfile = saved?.hands;
+let handReady = Boolean(handProfile);
+let afterHead = 'hands';
+let quickHead = false;
+const calibrationPlan = get('calibration-plan');
+function refreshSaved() {
+  for (const option of calibrationPlan.options) {
+    if (option.value !== 'full') option.disabled = !saved || (!is3d && option.value === 'head');
+  }
+  if (saved) text('saved-calibration', '已有标定。沿用时正视约 1 秒即可开始。换机位或距离后请重新标定。');
+}
+refreshSaved();
+if (saved) calibrationPlan.value = 'resume';
+get('head-settings').hidden = !is3d;
+for (const axis of ['yaw', 'pitch']) {
+  const input = get(axis + '-sensitivity');
+  const value = saved?.sensitivity?.[axis];
+  if (Number.isFinite(value) && value >= .5 && value <= 1.5) input.value = value;
+  input.addEventListener('input', () => { applySensitivity(); if (mode === 'camera') persistCalibration(); });
+}
+function applySensitivity() {
+  for (const axis of ['yaw', 'pitch']) text(axis + '-setting', Number(get(axis + '-sensitivity').value).toFixed(1) + '×');
+  head.setSensitivity(Number(get('yaw-sensitivity').value), Number(get('pitch-sensitivity').value));
+}
+applySensitivity();
+function persistCalibration() {
+  if (!handReady) return;
+  const ok = storeCalibration(is3d, handProfile, is3d ? head.exportCalibration() : null,
+    cameraSignature(video), { yaw: Number(get('yaw-sensitivity').value), pitch: Number(get('pitch-sensitivity').value) });
+  if (ok) { saved = loadCalibration(is3d); refreshSaved(); }
+  else text('saved-calibration', '当前标定可用，但无法保存。请允许本地存储，或下次重新标定。');
+}
+function enterCamera() {
+  clearDraw();
+  controller.configure(handProfile.low, handProfile.high, handProfile.release);
+  mode = 'camera'; calibrationStep = undefined; wasTracked = false;
+  calibrationButton.hidden = true;
+  cameraStart.textContent = '按所选方式重新标定';
+  text('mode-label', '双手体感');
+  text('result', '已沿用手部标定 · 捏合搭箭');
+  messageForPose('ready');
+}
+function startCalibrationPlan() {
+  active = hit = undefined;
+  clearDraw();
+  let plan = calibrationPlan.value;
+  if (plan !== 'full' && (!saved || !sameCamera(saved.camera, cameraSignature(video)))) {
+    plan = 'full';
+    calibrationPlan.value = 'full';
+    text('saved-calibration', '摄像头或分辨率已变化，请重新标定。');
+  }
+  if (plan !== 'full') { handProfile = saved.hands; handReady = true; }
+  quickHead = plan === 'resume' || plan === 'hands';
+  afterHead = plan === 'resume' || plan === 'head' ? 'play' : 'hands';
+  if (!is3d) { if (plan === 'resume') enterCamera(); else beginCalibration(); return; }
+  beginHeadCalibration();
+  if (plan === 'resume' || plan === 'hands') {
+    head.restore(saved.head);
+    status('快速回正 · 正视屏幕', '保持约 1 秒，更新本次坐姿。随后' + (afterHead === 'play' ? '直接开始练习。' : '重新标定双手。'));
+  }
+}
 
 function text(id, value) {
   const element = get(id);
@@ -198,9 +261,9 @@ function promptCalibration(step) {
 
 const headPrompts = {
   center: ['头部 1 / 4 · 正视', '正视屏幕，保持约 1 秒。'],
-  left: ['头部 2 / 4 · 向左转', '头部轻轻向左转，眼睛看着屏幕，停稳约 1 秒。'],
-  right: ['头部 3 / 4 · 向右转', '头部轻轻向右转，眼睛看着屏幕，停稳约 1 秒。'],
-  down: ['头部 4 / 4 · 轻微低头', '先回正，再轻收下巴。眼睛看着屏幕，保持约 1 秒。'],
+  left: ['头部 2 / 4 · 向左转', '头部向左转约 10–30°，眼睛看着屏幕，停稳约 1 秒。'],
+  right: ['头部 3 / 4 · 向右转', '头部向右转约 10–30°，眼睛看着屏幕，停稳约 1 秒。'],
+  down: ['头部 4 / 4 · 轻微低头', '先回正，再低头约 8–25°。眼睛看着屏幕，保持约 1 秒。'],
 };
 
 function beginHeadCalibration() {
@@ -227,10 +290,15 @@ function onHeadFrame(pose, now) {
     if (Math.abs(degrees) >= 2) labels.push((degrees < 0 ? '左 ' : '右 ') + Math.abs(degrees) + '°');
     if (Math.abs(elevation) >= 2) labels.push((elevation < 0 ? '向上 ' : '向下 ') + Math.abs(elevation) + '°');
     text('head-status', sample.tracked ? (labels.join(' · ') || '已回正') : '人脸暂时丢失 · 保持视角');
-    if (mode === 'head') beginCalibration();
+    if (mode === 'head') {
+      if (afterHead === 'play') { enterCamera(); persistCalibration(); }
+      else beginCalibration();
+    }
   } else if (mode === 'head' && sample.step) {
     text('head-status', !sample.tracked ? '等待人脸入镜' : sample.holding ? '请保持' : '已识别人脸');
-    status(...headPrompts[sample.step]);
+    if (sample.step === 'center' && quickHead)
+      status('快速回正 · 正视屏幕', '保持约 1 秒。若位置、距离变化较大，请选择重新完整标定。');
+    else status(...headPrompts[sample.step]);
   }
 }
 
@@ -254,6 +322,7 @@ function beginCalibration() {
   clearDraw();
   mode = 'calibration';
   firstSample = fullSample = undefined;
+  handReady = false;
   cameraStart.textContent = '重新标定';
   text('mode-label', '双手标定');
   if (!active) text('result', '把两只手放进镜头');
@@ -292,6 +361,7 @@ function saveCalibration() {
     promptCalibration('open');
     return;
   }
+  handProfile = { low: firstSample, high: fullSample, release: sample };
   controller.configure(firstSample, fullSample, sample);
   calibrationStep = 'trial';
   calibrationButton.hidden = true;
@@ -382,8 +452,7 @@ function onCameraFrame(left, right, pose, now, leftY) {
 
 cameraStart.addEventListener('click', async () => {
   if (mode === 'camera' || mode === 'calibration' || mode === 'head') {
-    if (is3d) beginHeadCalibration();
-    else beginCalibration();
+    startCalibrationPlan();
     return;
   }
   clearDraw();
@@ -401,8 +470,7 @@ cameraStart.addEventListener('click', async () => {
     video.hidden = false;
     tracking.hidden = false;
     cameraStart.disabled = false;
-    if (is3d) beginHeadCalibration();
-    else beginCalibration();
+    startCalibrationPlan();
   } catch (error) {
     if (!request.signal.aborted) cameraError(error);
   }
@@ -411,6 +479,7 @@ mouseMode.addEventListener('click', () => useMouse());
 calibrationButton.addEventListener('click', saveCalibration);
 window.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
   if (is3d && mode === 'mouse' && ['a','d','w','s'].includes(key)
       && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
@@ -525,6 +594,9 @@ function animate(now) {
     if (trial) {
       if (mode === 'camera' && calibrationStep === 'trial') {
         calibrationStep = undefined;
+        handReady = true;
+        persistCalibration();
+        calibrationPlan.value = 'resume';
         gestureStage = 'ready';
         text('mode-label', '双手体感');
         status('标定完成', '试射通过。可以开始正式练习。');

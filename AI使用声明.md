@@ -30,3 +30,7 @@
 ### 覆雪松树贴图生成提示词
 
 > Asset for an original first-person winter woodland 3D game: one single isolated full-height mature Douglas fir with believable heavy soft white snow layered on the top of each dark evergreen bough, front elevation against genuinely transparent background, alpha cutout for realtime rendering as a 3D scene billboard. Realistic photographic needles, rich branch detail, distinct tree silhouette, trunk partly exposed, treetop and base fully visible. Neutral cloudy daylight, no sun glints. Vertical portrait orientation, centered, whole tree visible. No ground, no sky, no bevel, no other trees, no text, no background shadow.
+
+### 头部防抖与保存标定更新
+
+使用 Codex 辅助检查和修改头部角度过滤、标定采样、本地参数保存及启动选择界面，并编写自动化回归测试。需求来自用户对静止漂移和重复标定的反馈。仅保存参数和摄像头配置，不保存画面。测试使用程序生成角度序列和公开样例合成视频，真人操作效果待用户试玩；没有把自动化结果当作真人识别成功率。
