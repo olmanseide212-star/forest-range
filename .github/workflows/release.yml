@@ -1,0 +1,62 @@
+name: Build downloadable games
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [darwin-arm64, darwin-x64, win-x64, win-arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Bundle verified Node runtime
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version="v$(node -p process.versions.node)"
+          ext=tar.gz
+          if [[ "$TARGET" == win-* ]]; then ext=zip; fi
+          name="node-$version-$TARGET"
+          curl --fail --retry 3 -O "https://nodejs.org/dist/$version/$name.$ext"
+          curl --fail --retry 3 -o SHASUMS256.txt "https://nodejs.org/dist/$version/SHASUMS256.txt"
+          grep "  $name.$ext$" SHASUMS256.txt | sha256sum -c -
+          if [[ "$ext" == zip ]]; then unzip -q "$name.zip"; else tar -xzf "$name.tar.gz"; fi
+          mkdir -p game/runtime
+          cp -R dist game/
+          cp serve.mjs start-local.mjs Windows-start.bat Mac-start.command DOWNLOAD.txt game/
+          cp "$name/LICENSE" game/runtime/NODE-LICENSE.txt
+          if [[ "$TARGET" == win-* ]]; then cp "$name/node.exe" game/runtime/; else cp "$name/bin/node" game/runtime/; fi
+          chmod +x game/Mac-start.command
+          (cd game && zip -qr "../Pine-Range-$TARGET.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pine-Range-${{ matrix.target }}
+          path: Pine-Range-*.zip
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" packages/*.zip --verify-tag --title "Pine Range $TAG" --notes "Download the ZIP matching your computer. Extract everything, then run Mac-start.command or Windows-start.bat. Node.js is included. Read DOWNLOAD.txt for details."

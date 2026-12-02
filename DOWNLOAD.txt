@@ -1,0 +1,18 @@
+松林靶场 · 下载与启动
+
+从仓库 Releases 下载与你的电脑匹配的 ZIP，而不是 Source code ZIP。
+darwin-arm64：Apple 芯片 Mac（M1/M2/M3/M4 等）
+darwin-x64：Intel Mac
+win-x64：常见 Intel / AMD Windows 电脑
+win-arm64：ARM Windows 电脑
+
+完整解压后：
+Mac 双击 Mac-start.command。
+Windows 双击 Windows-start.bat。
+游戏期间保持启动窗口开启。建议使用 Chrome，地址 http://127.0.0.1:4387/?view=3d。
+首次使用需允许摄像头并完成标定。也可以鼠标试玩。
+
+Release 包包含 Node.js 运行环境，不需要另行安装开发工具。
+需要支持 WebGL 2 的浏览器与显卡；体感操作需要摄像头。
+Mac 可能提示文件来自互联网，请确认来源后在系统隐私与安全性设置中允许打开。
+Windows 真实设备操作和帧率尚待测试，不保证所有硬件均能运行。

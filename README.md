@@ -1,5 +1,14 @@
 # 松林靶场 · Pine Range
 
+## 下载游戏
+
+[打开 Releases 下载页](https://github.com/olmanseide212-star/forest-range/releases)。发布成功后，选择与你电脑匹配的 ZIP：Apple 芯片 Mac 用 `darwin-arm64`，Intel Mac 用 `darwin-x64`，常见 Windows 用 `win-x64`，ARM Windows 用 `win-arm64`。
+
+完整解压，Mac 双击 `Mac-start.command`，Windows 双击 `Windows-start.bat`。Release 游戏包包含运行环境，无需安装 Node.js。请保持启动窗口开启，用 Chrome 访问自动打开的 3D 地址。不要下载 GitHub 自动生成的 Source code 包来直接试玩。详情见 [下载说明](DOWNLOAD.txt)。
+
+发布流程：推送 `v*` 标签后，GitHub Actions 构建网页、校验并打包官方 Node.js 运行环境，全部包完成后创建 Release。首次成功发布前，下载页可能没有游戏包。
+
+
 这是面向 macOS Chrome 的体感户外靶场，包含 2D 松林靶场，以及泥地、雪地、沙漠和雨中森林四种第一人称 3D 场景。左手竖握持弓，右手用拇指捏食指或中指搭箭、拉开蓄力、张掌放箭。场景有一个固定圆靶，可比较预测轨迹、命中位置和环数。
 
 ## 演示和进度
