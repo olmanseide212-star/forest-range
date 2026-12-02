@@ -1,10 +1,11 @@
 import './style.css';
 import { startCamera } from './camera.js';
 import { createGestureController, pullDistance } from './gestures.js';
-import { createHeadControl, downLimit, upLimit, yawLimit } from './head.js';
+import { createHeadControl, downLimit, huntYawLimit, upLimit, yawLimit } from './head.js';
 import { loadCalibration, storeCalibration, cameraSignature, sameCamera } from './calibration-store.js';
 import { biomes, biomeKey } from './biomes.js';
-import { createFlight3d, neutralAngle3d } from './physics3d.js';
+import { createFlight3d, createHuntFlight, huntBounds, huntNeutralAngle, neutralAngle3d } from './physics3d.js';
+import { createHuntSession, WAVE_SIZE } from './hunt.js';
 import { bounds, clamp, createFlight, H, W } from './physics.js';
 import { createScene, drawLogo } from './scene.js';
 
@@ -17,16 +18,21 @@ const mouseMode = get('mouse-mode');
 const calibrationButton = get('calibrate');
 const trajectory = get('trajectory');
 const route = new URLSearchParams(location.search);
-const go3d = route.get('view') === '3d';
-const initialBiome = biomeKey(route.get('scene'));
+const routeMode = route.get('mode');
+const go3d = route.get('view') === '3d' || routeMode === 'hunt';
+const rangeSceneKeys = new Set(['mud', 'snow', 'desert', 'rain']);
+const initialRangeBiome = rangeSceneKeys.has(route.get('scene')) ? route.get('scene') : 'mud';
+let gameMode = routeMode === 'hunt' ? 'hunt' : 'range';
+const isHunt = () => is3d && gameMode === 'hunt';
 const toggleView = get('switch-view');
+const modeOverlay = get('mode-select');
 let draw;
 let scene3d;
 let is3d = false;
 if (go3d) {
   try {
     const { createScene3d } = await import('./scene3d.js');
-    scene3d = createScene3d(field, initialBiome);
+    scene3d = createScene3d(field, gameMode === 'hunt' ? 'grassland' : initialRangeBiome);
     draw = scene3d.draw;
     is3d = true;
   } catch (error) {
@@ -39,51 +45,67 @@ if (!draw && !go3d) draw = createScene(field, import.meta.env.BASE_URL + 'meadow
 const startAngle = is3d ? neutralAngle3d : 12;
 const controller = createGestureController({ neutralAngle: startAngle, independentLift: is3d });
 const head = createHeadControl();
+const hunt = is3d ? createHuntSession({ heightAt: (x, z) => scene3d.heightAt(x, z) }) : null;
 const simulate = is3d ? createFlight3d : createFlight;
-const mouseHelp = is3d
+const rangeMouseHelp = is3d
   ? '向左拖动，松手放箭。A / D 左右，W / S 抬头或低头，R 回正。'
   : '在靶场内按住并向左拖动。也可聚焦靶场后用方向键调整、空格放箭。';
+const huntMouseHelp = '移动鼠标随时左右转头（±60°）并调仰角；按住左键蓄力拉弓，期间仍可自由移动视角跟瞄，松手放箭（右键 / Esc 取消）。';
+const activeMouseHelp = () => (isHunt() ? huntMouseHelp : rangeMouseHelp);
 if (is3d) {
   document.body.classList.add('range-3d');
-  toggleView.href = location.pathname;
+  toggleView.href = location.pathname + '?mode=range';
   toggleView.textContent = '返回 2D';
   get('subtitle').textContent = '第一人称 · 左手抬弓，右手拉弦，转头与低头查看身体。';
   get('scene-picker').hidden = false;
   get('head-panel').hidden = false;
   get('look-controls').hidden = false;
-  get('input-help').textContent = mouseHelp;
+  get('input-help').textContent = activeMouseHelp();
 } else if (new URLSearchParams(location.search).has('webgl')) {
   get('result').textContent = '当前浏览器无法启用 WebGL 2，已切回 2D';
 }
 drawLogo(get('logo'));
 
+let activeRangeBiome = initialRangeBiome;
+let selectScene = () => {};
+let applyGameMode = () => {};
 if (is3d) {
   const sceneButtons = [...get('scene-picker').querySelectorAll('[data-scene]')];
   const quality = get('quality-toggle');
   let reduced = false;
-  function selectScene(key, updateUrl) {
-    if (updateUrl && document.body.dataset.biome !== key) controller.pauseForSceneChange(performance.now());
-    scene3d.setBiome(key);
-    const { title, environment } = biomes[key];
-    document.body.dataset.biome = key;
+  selectScene = function selectSceneImpl(key, updateUrl) {
+    const safeKey = rangeSceneKeys.has(key) ? key : 'mud';
+    activeRangeBiome = safeKey;
+    if (isHunt()) return;
+    if (updateUrl && document.body.dataset.biome !== safeKey) controller.pauseForSceneChange(performance.now());
+    scene3d.setBiome(safeKey);
+    const { title, environment } = biomes[safeKey];
+    document.body.dataset.biome = safeKey;
     document.title = title + ' · Pine Range';
     get('title').textContent = title;
     get('distance').textContent = environment + ' · 12 m';
-    for (const button of sceneButtons) button.setAttribute('aria-pressed', String(button.dataset.scene === key));
+    for (const button of sceneButtons) button.setAttribute('aria-pressed', String(button.dataset.scene === safeKey));
     if (updateUrl) {
       const url = new URL(location.href);
-      url.searchParams.set('scene', key);
+      url.searchParams.set('scene', safeKey);
       history.replaceState(null, '', url);
     }
-  }
+  };
   for (const button of sceneButtons) button.addEventListener('click', () => selectScene(button.dataset.scene, true));
+  const lightingButton = get('lighting-toggle');
+  let lighting = true;
+  lightingButton.addEventListener('click', () => {
+    lighting = !lighting;
+    scene3d.setLighting(lighting);
+    lightingButton.textContent = lighting ? '光影 · 开' : '光影 · 关';
+    lightingButton.setAttribute('aria-pressed', String(lighting));
+  });
   quality.addEventListener('click', () => {
     reduced = !reduced;
     scene3d.setReduced(reduced);
     quality.textContent = reduced ? '画质 · 流畅' : '画质 · 标准';
     quality.setAttribute('aria-pressed', String(reduced));
   });
-  selectScene(initialBiome, false);
 }
 
 let mode = 'mouse';
@@ -99,7 +121,9 @@ let nockHint;
 let wasTracked = false;
 let pointer;
 let keyDrawing = false;
+const HUNT_MOUSE_DRAW_SECONDS = 0.85;
 let angle = startAngle;
+let mouseAngle = huntNeutralAngle;
 let mouseYaw = 0;
 let shownYaw = 0;
 let mousePitch = 0;
@@ -107,6 +131,7 @@ let shownPitch = 0;
 let previewFlight;
 let previewAngle;
 let previewPower;
+let previewYaw = 0;
 let power = 0;
 let loaded = false;
 let active;
@@ -220,13 +245,15 @@ function useMouse(message) {
   video.hidden = true;
   tracking.hidden = true;
   text('mode-label', '鼠标练习');
-  if (!active && !hit) text('result', '向左拖动，松手放箭');
-  status(message ? '摄像头提示' : '鼠标模式', message || mouseHelp);
+  if (!active && !hit) text('result', isHunt() ? '移动鼠标瞄准 · 按住左键拉弓，松手放箭' : '向左拖动，松手放箭');
+  status(message ? '摄像头提示' : '鼠标模式', message || activeMouseHelp());
   if (is3d) {
     head.reset();
     mouseYaw = shownYaw = mousePitch = shownPitch = 0;
-    get('look-controls').hidden = false;
-    text('head-status', '鼠标模式 · A / D 左右，W / S 上下');
+    mouseAngle = huntNeutralAngle;
+    if (isHunt()) angle = huntNeutralAngle;
+    get('look-controls').hidden = isHunt();
+    text('head-status', isHunt() ? '鼠标模式 · 移动鼠标随时转头瞄准（±60°），按住左键拉弓' : '鼠标模式 · A / D 左右，W / S 上下');
   }
 }
 
@@ -303,7 +330,7 @@ function onHeadFrame(pose, now) {
 }
 
 function moveMouseView(yaw, pitch) {
-  if (!is3d || mode !== 'mouse') return;
+  if (!is3d || isHunt() || mode !== 'mouse') return;
   mouseYaw = clamp(mouseYaw + yaw, -yawLimit, yawLimit);
   mousePitch = clamp(mousePitch + pitch, -upLimit, downLimit);
   field.focus({ preventScroll: true });
@@ -314,8 +341,10 @@ get('look-right').addEventListener('click', () => moveMouseView(12, 0));
 get('look-up').addEventListener('click', () => moveMouseView(0, -17));
 get('look-down').addEventListener('click', () => moveMouseView(0, 17));
 get('reset-view').addEventListener('click', () => {
-  if (mode === 'mouse') moveMouseView(-mouseYaw, -mousePitch);
-  else if (head.recenter()) text('head-status', '已回正');
+  if (mode === 'mouse') {
+    if (isHunt()) { mouseYaw = mousePitch = 0; mouseAngle = huntNeutralAngle; }
+    else moveMouseView(-mouseYaw, -mousePitch);
+  } else if (head.recenter()) text('head-status', '已回正');
 });
 
 function beginCalibration() {
@@ -382,10 +411,14 @@ const nockHints = {
 
 function messageForPose(stage, hint) {
   if (stage === 'nocked') {
-    status('已搭箭', '右手保持捏合，沿标定方向朝右肩后拉。', 'draw');
+    status('已搭箭', isHunt()
+      ? '转头对准猎物，右手保持捏合朝右肩后拉。'
+      : '右手保持捏合，沿标定方向朝右肩后拉。', 'draw');
     text('result', '已搭箭 · 拉开右手');
   } else if (stage === 'drawing') {
-    status('拉弓中', '左手上下调整角度。准备好后张开右手手掌。', 'release');
+    status('拉弓中', isHunt()
+      ? '转头左右跟瞄，左手上下控制仰角，张开右手放箭。'
+      : '左手上下调整角度。准备好后张开右手手掌。', 'release');
     text('result', '瞄准中 · 张开右手放箭');
   } else status('等待搭箭', nockHints[hint]
     ?? '左手竖握，右手捏住拇指和食指或中指，再靠近左手。', 'nock');
@@ -480,14 +513,15 @@ calibrationButton.addEventListener('click', saveCalibration);
 window.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
-  if (is3d && mode === 'mouse' && ['a','d','w','s'].includes(key)
+  if (is3d && !isHunt() && mode === 'mouse' && ['a','d','w','s'].includes(key)
       && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
     moveMouseView(key === 'a' ? -9 : key === 'd' ? 9 : 0, key === 'w' ? -13 : key === 's' ? 13 : 0);
   }
   if (is3d && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey
       && key === 'r' && mode !== 'head') {
-    get('reset-view').click();
+    if (isHunt() && mode === 'mouse') { mouseYaw = mousePitch = 0; mouseAngle = huntNeutralAngle; }
+    else get('reset-view').click();
   }
   if (mode === 'calibration' && !event.repeat && event.key === 'Enter') {
     event.preventDefault();
@@ -502,6 +536,12 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function scoreDisplay() {
+  if (isHunt() && hunt) {
+    text('shot-count', String(hunt.getScore()).padStart(3, '0'));
+    text('score-total', hunt.remaining() + ' / ' + WAVE_SIZE);
+    text('score-best', '第 ' + hunt.getWave() + ' 轮');
+    return;
+  }
   text('shot-count', String(shots).padStart(2, '0'));
   text('score-total', String(total).padStart(2, '0'));
   text('score-best', best === null ? '—' : best);
@@ -510,17 +550,29 @@ get('reset').addEventListener('click', () => {
   clearDraw();
   active = undefined;
   hit = undefined;
-  shots = 0;
-  total = 0;
-  best = null;
-  scoreDisplay();
-  text('result', '成绩已清空');
+  if (isHunt() && hunt) {
+    hunt.reset();
+    scoreDisplay();
+    text('result', '狩猎已重置 · 第 1 轮开始');
+  } else {
+    shots = 0;
+    total = 0;
+    best = null;
+    scoreDisplay();
+    text('result', '成绩已清空');
+  }
   if (mode === 'camera') messageForPose('ready');
 });
 
+function simulateShot(releaseAngle, releasePower, releaseYaw = shownYaw) {
+  if (isHunt()) return createHuntFlight(releaseAngle, releasePower, releaseYaw, scene3d.heightAt);
+  return simulate(releaseAngle, releasePower);
+}
+
 function fire(releaseAngle, releasePower, trial = false) {
   if (active) return;
-  active = { flight: simulate(releaseAngle, releasePower), started: performance.now(), trial };
+  const yaw = isHunt() ? clamp(shownYaw, -huntYawLimit, huntYawLimit) : 0;
+  active = { flight: simulateShot(releaseAngle, releasePower, yaw), started: performance.now(), trial, prevTime: 0 };
   hit = undefined;
   loaded = false;
   power = 0;
@@ -531,8 +583,39 @@ function point(event) {
   const rect = field.getBoundingClientRect();
   return { x: (event.clientX - rect.left) * W / rect.width, y: (event.clientY - rect.top) * H / rect.height };
 }
+function updateHuntMouseAim(event) {
+  const at = point(event);
+  const horiz = clamp((at.x / W - 0.5) / 0.46, -1, 1);
+  const vert = clamp((0.94 - at.y / H) / 0.88, 0, 1);
+  mouseYaw = horiz * huntYawLimit;
+  mouseAngle = clamp(
+    huntBounds.min + vert * (huntBounds.max - huntBounds.min),
+    huntBounds.min,
+    huntBounds.max,
+  );
+}
+
 field.addEventListener('pointerdown', event => {
-  if (mode !== 'mouse' || active || pointer || event.button !== 0) return;
+  if (mode !== 'mouse' || active) return;
+  if (isHunt()) {
+    if (!modeOverlay.hidden) return;
+    if (event.button === 2 && pointer?.hunt) {
+      clearDraw();
+      text('result', '已取消拉弓');
+      return;
+    }
+    if (pointer || event.button !== 0) return;
+    field.focus({ preventScroll: true });
+    field.setPointerCapture(event.pointerId);
+    updateHuntMouseAim(event);
+    pointer = { id: event.pointerId, hunt: true, started: performance.now(), start: point(event) };
+    keyDrawing = false;
+    power = 0;
+    loaded = true;
+    text('result', '拉弓蓄力中 · 移动鼠标跟瞄，松手放箭（右键取消）');
+    return;
+  }
+  if (pointer || event.button !== 0) return;
   field.focus({ preventScroll: true });
   field.setPointerCapture(event.pointerId);
   pointer = { id: event.pointerId, start: point(event) };
@@ -546,20 +629,48 @@ function updatePointer(event) {
   const at = point(event);
   const dx = pointer.start.x - at.x;
   const dy = at.y - pointer.start.y;
+  const activeBounds = isHunt() ? huntBounds : bounds;
   power = clamp(dx > 0 ? Math.hypot(dx, dy) / 176 : 0, 0, 1);
-  if (dx > 2) angle = clamp(Math.atan2(dy, dx) * 180 / Math.PI, bounds.min, bounds.max);
+  if (dx > 2) angle = clamp(Math.atan2(dy, dx) * 180 / Math.PI, activeBounds.min, activeBounds.max);
 }
 
 field.addEventListener('pointermove', event => {
+  if (isHunt() && mode === 'mouse') {
+    if (!modeOverlay.hidden) return;
+    if (pointer?.hunt && (event.buttons & 2)) {
+      clearDraw();
+      text('result', '已取消拉弓');
+      return;
+    }
+    if (!pointer || pointer.id === event.pointerId) updateHuntMouseAim(event);
+    return;
+  }
   if (pointer?.id === event.pointerId) updatePointer(event);
 });
 field.addEventListener('pointerup', event => {
   if (pointer?.id !== event.pointerId) return;
+  if (pointer.hunt) {
+    updateHuntMouseAim(event);
+    const strength = clamp((performance.now() - pointer.started) / (HUNT_MOUSE_DRAW_SECONDS * 1000), 0, 1);
+    clearDraw();
+    if (strength >= 0.17) fire(angle, strength);
+    else text('result', '按住左键蓄力后再松手放箭');
+    return;
+  }
   updatePointer(event);
   const strength = power;
   clearDraw();
   if (strength >= 0.17) fire(angle, strength);
   else text('result', '向左拉开一些再放箭');
+});
+field.addEventListener('contextmenu', event => {
+  if (isHunt() && mode === 'mouse') {
+    event.preventDefault();
+    if (pointer?.hunt) {
+      clearDraw();
+      text('result', '已取消拉弓');
+    }
+  }
 });
 function cancelPointer(event) {
   if (pointer?.id === event.pointerId) clearDraw();
@@ -568,7 +679,7 @@ field.addEventListener('pointercancel', cancelPointer);
 field.addEventListener('lostpointercapture', cancelPointer);
 
 field.addEventListener('keydown', event => {
-  if (mode !== 'mouse' || active || pointer || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(event.key)) return;
+  if (mode !== 'mouse' || isHunt() || active || pointer || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(event.key)) return;
   event.preventDefault();
   if (!keyDrawing) {
     keyDrawing = true;
@@ -586,22 +697,75 @@ field.addEventListener('keydown', event => {
   }
 });
 
+function completeTrialShot() {
+  if (mode === 'camera' && calibrationStep === 'trial') {
+    calibrationStep = undefined;
+    handReady = true;
+    persistCalibration();
+    calibrationPlan.value = 'resume';
+    gestureStage = 'ready';
+    text('mode-label', '双手体感');
+    status('标定完成', '试射通过。可以开始正式练习。');
+    text('result', '试射通过 · 不计入成绩');
+  }
+}
+
+let lastAnimNow;
 function animate(now) {
-  if (active && now >= active.started + active.flight.end * 1000) {
+  const dt = lastAnimNow === undefined ? 1 / 60 : clamp((now - lastAnimNow) / 1000, 0, 0.1);
+  lastAnimNow = now;
+  if (isHunt() && hunt && modeOverlay.hidden) {
+    const stepInfo = hunt.update(dt);
+    if (stepInfo.waveJustSpawned) {
+      scoreDisplay();
+      text('result', '第 ' + stepInfo.wave + ' 轮开始 · 5 只新猎物已进入草甸');
+    }
+  }
+  if (active && isHunt() && hunt) {
+    const { flight, trial } = active;
+    const elapsed = Math.min(flight.end, (now - active.started) / 1000);
+    const prevT = active.prevTime ?? 0;
+    const segStart = flight.position(prevT);
+    const segEnd = flight.position(elapsed);
+    active.prevTime = elapsed;
+    const preyHit = hunt.checkFlightSegment(segStart, segEnd, !trial, !trial);
+    if (preyHit) {
+      const hitTime = prevT + (elapsed - prevT) * preyHit.t;
+      hit = { flight, finished: now, hitTime, huntResult: preyHit };
+      active = undefined;
+      if (trial) {
+        completeTrialShot();
+      } else {
+        hunt.recordShot();
+        scoreDisplay();
+        if (preyHit.zone === 'vital') {
+          text('result', '要害命中 ' + preyHit.label + ' · 一箭毙命 +' + preyHit.points);
+        } else if (preyHit.killed) {
+          text('result', '再次命中 ' + preyHit.label + ' · 猎物倒地 +' + preyHit.points);
+        } else {
+          text('result', '躯干命中 ' + preyHit.label + ' +' + preyHit.points + ' · 受惊逃跑中');
+        }
+        if (preyHit.remaining === 0) {
+          text('result', '第 ' + preyHit.wave + ' 轮猎物已全部捕获！稍后刷新下一波');
+        }
+      }
+    } else if (now >= active.started + flight.end * 1000) {
+      hit = { flight, finished: now, hitTime: flight.end };
+      active = undefined;
+      if (trial) {
+        completeTrialShot();
+      } else {
+        hunt.recordShot();
+        scoreDisplay();
+        text('result', '未命中 · 预判猎物走位或等其低头吃草');
+      }
+    }
+  } else if (active && now >= active.started + active.flight.end * 1000) {
     const { flight, trial } = active;
     hit = { flight, finished: now };
     active = undefined;
     if (trial) {
-      if (mode === 'camera' && calibrationStep === 'trial') {
-        calibrationStep = undefined;
-        handReady = true;
-        persistCalibration();
-        calibrationPlan.value = 'resume';
-        gestureStage = 'ready';
-        text('mode-label', '双手体感');
-        status('标定完成', '试射通过。可以开始正式练习。');
-        text('result', '试射通过 · 不计入成绩');
-      }
+      completeTrialShot();
     } else {
       shots++;
       total += flight.rings;
@@ -610,11 +774,41 @@ function animate(now) {
       text('result', flight.rings ? '命中 · ' + flight.rings + ' 环' : '脱靶 · 试着调整力度或角度');
     }
   }
+  if (is3d) {
+    if (mode === 'mouse') {
+      if (isHunt()) {
+        const yawRate = 1 - Math.exp(-dt / 0.075);
+        const angleRate = 1 - Math.exp(-dt / 0.055);
+        shownYaw = Math.abs(mouseYaw - shownYaw) < 0.01 ? mouseYaw : shownYaw + (mouseYaw - shownYaw) * yawRate;
+        shownPitch += (mousePitch - shownPitch) * yawRate;
+        angle = Math.abs(mouseAngle - angle) < 0.01 ? mouseAngle : angle + (mouseAngle - angle) * angleRate;
+        if (pointer?.hunt && loaded) {
+          power = clamp((now - pointer.started) / (HUNT_MOUSE_DRAW_SECONDS * 1000), 0, 1);
+        }
+      } else {
+        shownYaw += (mouseYaw - shownYaw) * 0.19;
+        shownPitch += (mousePitch - shownPitch) * 0.19;
+      }
+    } else {
+      const view = head.frame(now);
+      shownYaw = view.yaw;
+      shownPitch = view.pitch;
+    }
+    if (isHunt()) {
+      shownYaw = clamp(shownYaw, -huntYawLimit, huntYawLimit);
+      const pct = 50 + (shownYaw / huntYawLimit) * 50;
+      get('hunt-compass-pin').style.left = pct.toFixed(1) + '%';
+      const roundedYaw = Math.round(shownYaw);
+      text('hunt-yaw-readout', (roundedYaw > 0 ? '+' : '') + roundedYaw + '°');
+    }
+  }
   if (loaded && power >= 0.17) {
-    if (!previewFlight || previewAngle !== angle || previewPower !== power) {
-      previewFlight = simulate(angle, power);
+    const yawChanged = isHunt() && Math.abs(previewYaw - shownYaw) > 0.15;
+    if (!previewFlight || previewAngle !== angle || previewPower !== power || yawChanged) {
+      previewFlight = simulateShot(angle, power, shownYaw);
       previewAngle = angle;
       previewPower = power;
+      previewYaw = shownYaw;
     }
   } else previewFlight = null;
   const preview = previewFlight;
@@ -623,21 +817,152 @@ function animate(now) {
   text('power-value', percent + '%');
   const rounded = Math.round(angle);
   text('angle-value', (rounded > 0 ? '+' : '') + rounded + '°');
-  text('prediction', preview ? (preview.rings ? preview.rings + ' 环' : '脱靶') : '—');
+  if (isHunt()) {
+    const yawDeg = Math.round(shownYaw);
+    const yawLabel = Math.abs(yawDeg) < 2 ? '正中' : (yawDeg < 0 ? '左 ' : '右 ') + Math.abs(yawDeg) + '°';
+    const previewLock = preview && hunt ? hunt.previewFlightZone(preview) : null;
+    get('hunt-reticle').classList.toggle('locked', Boolean(previewLock));
+    get('hunt-reticle').classList.toggle('vital', previewLock?.zone === 'vital');
+    text('prediction', previewLock
+      ? (previewLock.zone === 'vital' ? '要害 · ' : '躯干 · ') + previewLock.label
+      : yawLabel);
+  } else {
+    text('prediction', preview ? (preview.rings ? preview.rings + ' 环' : '脱靶') : '—');
+  }
   const range = preview ?? active?.flight ?? hit?.flight;
   text('range-value', range ? (is3d ? range.groundRange.toFixed(1) + ' m' : Math.round(range.groundRange) + ' px') : '—');
-  if (is3d) {
-    if (mode === 'mouse') {
-      shownYaw += (mouseYaw - shownYaw) * .19;
-      shownPitch += (mousePitch - shownPitch) * .19;
-    } else {
-      const view = head.frame(now);
-      shownYaw = view.yaw;
-      shownPitch = view.pitch;
-    }
-  }
   draw({ angle, power, loaded, preview: trajectory.checked ? preview : null, active, hit, now,
-    cameraYaw: shownYaw, cameraPitch: shownPitch });
+    cameraYaw: shownYaw, cameraPitch: shownPitch, prey: isHunt() ? hunt?.prey : null });
   requestAnimationFrame(animate);
 }
+applyGameMode = function applyGameModeImpl(nextMode, updateUrl = true) {
+  if (!is3d) return;
+  const targetMode = nextMode === 'hunt' ? 'hunt' : 'range';
+  const changed = targetMode !== gameMode;
+  gameMode = targetMode;
+  clearDraw();
+  active = undefined;
+  hit = undefined;
+  previewFlight = null;
+  mouseYaw = shownYaw = mousePitch = shownPitch = 0;
+  mouseAngle = huntNeutralAngle;
+  scene3d.setMode(gameMode);
+
+  const hunting = isHunt();
+  head.setProfile(hunting
+    ? { maxYaw: huntYawLimit, yawDeadzone: 3.5, yawHysteresis: 1.8, smoothTau: 115 }
+    : undefined);
+  controller.setAimConfig(hunting
+    ? {
+        neutralAngle: huntNeutralAngle,
+        minAngle: huntBounds.min,
+        maxAngle: huntBounds.max,
+        aimScale: 112,
+        aimSmoothing: 0.26,
+      }
+    : undefined);
+  angle = hunting ? huntNeutralAngle : startAngle;
+  get('scene-options').hidden = hunting;
+  get('hunt-compass').hidden = !hunting;
+  get('hunt-reticle').hidden = !hunting;
+  get('look-controls').hidden = hunting || mode !== 'mouse';
+  toggleView.hidden = hunting;
+
+  if (hunting) {
+    if (changed) controller.pauseForSceneChange(performance.now());
+    scene3d.setBiome('grassland');
+    hunt?.reset();
+    const { title, environment } = biomes.grassland;
+    document.body.dataset.biome = 'grassland';
+    document.title = title + ' · Pine Range';
+    get('title').textContent = title;
+    get('subtitle').textContent = '驻足狩猎台 · 转头左右瞄准（±60°），左手控仰角，右手拉弦放箭。';
+    get('distance').textContent = environment + ' · ±60° 狩猎区';
+    text('stat-1-label', '狩猎得分');
+    text('stat-2-label', '剩余猎物');
+    text('stat-3-label', '当前轮次');
+    text('prediction-label', '瞄准方位');
+    if (mode === 'mouse') {
+      text('result', '移动鼠标瞄准 · 按住左键拉弓，松手放箭');
+      status('鼠标模式', huntMouseHelp);
+      text('head-status', '鼠标模式 · 移动鼠标随时转头瞄准（±60°），按住左键拉弓');
+    }
+  } else {
+    get('subtitle').textContent = '第一人称 · 左手抬弓，右手拉弦，转头与低头查看身体。';
+    text('stat-1-label', '发射');
+    text('stat-2-label', '累计环数');
+    text('stat-3-label', '最佳');
+    text('prediction-label', '预测命中');
+    selectScene(activeRangeBiome, false);
+    if (mode === 'mouse') {
+      text('result', '向左拖动，松手放箭');
+      status('鼠标模式', rangeMouseHelp);
+      text('head-status', '鼠标模式 · A / D 左右，W / S 上下');
+    }
+  }
+  scoreDisplay();
+  if (updateUrl) {
+    const url = new URL(location.href);
+    url.searchParams.set('view', '3d');
+    url.searchParams.set('mode', gameMode);
+    if (hunting) url.searchParams.delete('scene');
+    else url.searchParams.set('scene', activeRangeBiome);
+    history.replaceState(null, '', url);
+  }
+};
+
+function openModeSelect() {
+  clearDraw();
+  modeOverlay.hidden = false;
+}
+function closeModeSelect() {
+  modeOverlay.hidden = true;
+  modeOverlay.dataset.chosen = 'true';
+}
+get('switch-mode').addEventListener('click', openModeSelect);
+get('pick-range').addEventListener('click', () => {
+  if (is3d) {
+    closeModeSelect();
+    applyGameMode('range', true);
+  } else {
+    location.href = location.pathname + '?view=3d&mode=range';
+  }
+});
+get('pick-hunt').addEventListener('click', () => {
+  if (is3d) {
+    closeModeSelect();
+    applyGameMode('hunt', true);
+  } else {
+    location.href = location.pathname + '?view=3d&mode=hunt';
+  }
+});
+get('pick-range-2d').addEventListener('click', event => {
+  if (!is3d) {
+    event.preventDefault();
+    closeModeSelect();
+    const url = new URL(location.href);
+    url.searchParams.set('mode', 'range');
+    history.replaceState(null, '', url);
+  }
+});
+modeOverlay.addEventListener('click', event => {
+  if (event.target === modeOverlay && (routeMode || modeOverlay.dataset.chosen === 'true')) closeModeSelect();
+});
+window.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    if (!modeOverlay.hidden && (routeMode || modeOverlay.dataset.chosen === 'true')) {
+      closeModeSelect();
+    } else if (isHunt() && mode === 'mouse' && pointer?.hunt) {
+      clearDraw();
+      text('result', '已取消拉弓');
+    }
+  }
+});
+if (is3d) applyGameMode(gameMode, false);
+if (!routeMode && !route.has('webgl')) {
+  openModeSelect();
+} else {
+  modeOverlay.dataset.chosen = 'true';
+}
+
 if (draw) requestAnimationFrame(animate);

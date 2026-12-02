@@ -22,6 +22,19 @@ const poolLayouts = [
 ];
 
 export function groundHeight(x, z, biome) {
+  if (biome.ground === 'grassland') {
+    const r = Math.hypot(x, z - eye.z);
+    const flat = Math.min(1, Math.max(0, (r - 3.6) / 7.5));
+    const rolls = 0.34 * Math.sin(x * 0.082 + 0.45) * Math.cos(z * 0.072)
+      + 0.20 * Math.sin(x * 0.15 - z * 0.12)
+      + 0.035 * Math.cos(x * 0.52 + z * 0.46);
+    const rim = Math.min(1, Math.max(0, (r - 35) / 26));
+    const rear = Math.min(1, Math.max(0, (-39 - z) / 26));
+    const hills = (rim ** 1.45) * (2.5 + 1.0 * Math.sin(x * 0.11 + z * 0.10))
+      + (rear ** 1.35) * (2.1 + 0.75 * Math.cos(x * 0.11));
+    return flat * rolls + hills;
+  }
+
   const verge = Math.min(1, Math.max(0, (Math.abs(x) - 2) / 7));
   const bank = Math.min(1, Math.max(0, (Math.abs(x) - 3.8) / 13));
   const rearBank = Math.min(1, Math.max(0, (-17.5 - z) / 22));
@@ -79,10 +92,13 @@ export function beam(parent, material, geometry, a, b, shadow = true) {
 }
 
 function field(parent, textures, biome, heightAt) {
-  const wide = biome.ground === 'sand';
-  const geometry = wide ? new PlaneGeometry(116, 110, 180, 178) : new PlaneGeometry(74, 86, 180, 192);
+  const grassland = biome.ground === 'grassland';
+  const wide = biome.ground === 'sand' || grassland;
+  const geometry = grassland
+    ? new PlaneGeometry(126, 114, 180, 176)
+    : wide ? new PlaneGeometry(116, 110, 180, 178) : new PlaneGeometry(74, 86, 180, 192);
   geometry.rotateX(-Math.PI / 2);
-  geometry.translate(0, 0, wide ? -38 : -32);
+  geometry.translate(0, 0, grassland ? -40 : wide ? -38 : -32);
 
   const position = geometry.attributes.position;
   const uv = geometry.attributes.uv;
@@ -96,10 +112,19 @@ function field(parent, textures, biome, heightAt) {
     position.setY(i, y);
     uv.setXY(i, x / terrainCfg.pathRepeat, z / -terrainCfg.pathRepeat);
 
-    const verge = Math.min(1, Math.max(0, (Math.abs(x) - 2.05) / 2.9 + 0.12 * Math.sin(z * 0.9)));
-    const trough = Math.min(0.65, Math.max(0, -y * 4.5));
-    surface[i * 2] = verge;
-    surface[i * 2 + 1] = trough;
+    if (grassland) {
+      const trailA = Math.exp(-Math.pow((z + 18.5 + Math.sin(x * 0.15) * 4.4) * 0.42, 2));
+      const trailB = Math.exp(-Math.pow((z + 28.5 - Math.cos(x * 0.12) * 3.8) * 0.36, 2));
+      const standPad = Math.exp(-Math.pow(Math.hypot(x, z - eye.z) / 2.6, 2));
+      const grassCover = Math.min(1, Math.max(0.18, 0.96 - trailA * 0.46 - trailB * 0.34 - standPad * 0.65));
+      surface[i * 2] = grassCover;
+      surface[i * 2 + 1] = 0;
+    } else {
+      const verge = Math.min(1, Math.max(0, (Math.abs(x) - 2.05) / 2.9 + 0.12 * Math.sin(z * 0.9)));
+      const trough = Math.min(0.65, Math.max(0, -y * 4.5));
+      surface[i * 2] = verge;
+      surface[i * 2 + 1] = trough;
+    }
   }
 
   geometry.setAttribute('aSurface', new Float32BufferAttribute(surface, 2));
@@ -246,6 +271,7 @@ const waterFragment = `
   uniform vec3 uSkyZenith;
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
+  uniform float uSpecStrength;
   varying vec3 point;
   varying float vEdge;
   float hash(vec2 p) { return fract(sin(dot(p, vec2(112.14, 241.3))) * 43758.54); }
@@ -259,7 +285,7 @@ const waterFragment = `
     float cloud = 0.5 + 0.5 * sin(point.z * 0.69 - point.x * 1.3) * cos(point.z * 0.31 + point.x);
     vec3 sky = mix(uSkyZenith * 0.34, uSkyHorizon * 0.42, 0.28 + 0.45 * cloud);
     vec3 halfVec = normalize(uSunDir + view);
-    float spec = pow(max(0.0, dot(n, halfVec)), 140.0) * (1.0 - rain * 0.72);
+    float spec = pow(max(0.0, dot(n, halfVec)), 140.0) * (1.0 - rain * 0.72) * uSpecStrength;
     vec3 shade = mix(mud, sky, fresnel * 0.78) + uSunColor * spec * 0.45 + r * (0.0007 + fresnel * 0.0012);
     if (rain > 0.5) {
       vec2 scaled = point.xz * 6.6;
@@ -272,6 +298,8 @@ const waterFragment = `
     }
     float alpha = smoothstep(0.02, 0.28, vEdge);
     gl_FragColor = vec4(shade, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -286,6 +314,7 @@ function pools(parent, biome, sunDir) {
       uSkyZenith: { value: new Color(water.skyZenith) },
       uSunDir: { value: sunDir.clone() },
       uSunColor: { value: new Color(water.sunColor) },
+      uSpecStrength: { value: water.specStrength ?? 1.0 },
     },
     vertexShader: waterVertex,
     fragmentShader: waterFragment,
@@ -312,7 +341,16 @@ function pools(parent, biome, sunDir) {
       .setAttribute('aEdge', new Float32BufferAttribute(edges, 1));
     piece(parent, geometry, material, x, -0.064, z, false);
   }
-  return material.uniforms.time;
+  return {
+    time: material.uniforms.time,
+    setLight(waterCfg, nextSunDir) {
+      material.uniforms.uSkyHorizon.value.set(waterCfg.skyHorizon);
+      material.uniforms.uSkyZenith.value.set(waterCfg.skyZenith);
+      material.uniforms.uSunColor.value.set(waterCfg.sunColor);
+      material.uniforms.uSunDir.value.copy(nextSunDir);
+      material.uniforms.uSpecStrength.value = waterCfg.specStrength ?? 1.0;
+    },
+  };
 }
 
 function buildGrassTuftGeometry() {
@@ -410,14 +448,24 @@ function vegetation(parent, random, textures, biome, heightAt) {
   const colors = biome.grass.colors.map(c => new Color(c));
   const tint = new Color();
 
+  const grassland = biome.ground === 'grassland';
   for (let i = 0; i < tuftCount; i++) {
-    const side = i % 2 ? 1 : -1;
-    const x = side * (2.15 + Math.pow(random(), 1.65) * 14.5);
-    const z = 4 - random() * 44;
+    let x;
+    let z;
+    if (grassland) {
+      const theta = (random() - 0.5) * Math.PI * 0.92;
+      const dist = 3.2 + Math.pow(random(), 0.72) * 38;
+      x = Math.sin(theta) * dist;
+      z = eye.z - Math.cos(theta) * dist;
+    } else {
+      const side = i % 2 ? 1 : -1;
+      x = side * (2.15 + Math.pow(random(), 1.65) * 14.5);
+      z = 4 - random() * 44;
+    }
     dummy.position.set(x, heightAt(x, z) - 0.015, z);
     dummy.rotation.set((random() - 0.5) * 0.14, random() * Math.PI * 2, (random() - 0.5) * 0.18);
-    const scaleXZ = 0.8 + random() * 0.95;
-    const scaleY = 0.68 + random() * 0.95;
+    const scaleXZ = (grassland ? 0.95 : 0.8) + random() * 0.95;
+    const scaleY = (grassland ? 0.76 : 0.68) + random() * 0.92;
     dummy.scale.set(scaleXZ, scaleY, scaleXZ);
     dummy.updateMatrix();
     grass.setMatrixAt(i, dummy.matrix);
@@ -435,10 +483,20 @@ function vegetation(parent, random, textures, biome, heightAt) {
     normalScale: new Vector2(0.85, 0.85),
     roughness: biome.weather === 'rain' ? 0.55 : 0.88,
   });
-  const stone = new InstancedMesh(new DodecahedronGeometry(1, 1), stoneMat, 140);
+  const stoneCount = grassland ? 95 : 140;
+  const stone = new InstancedMesh(new DodecahedronGeometry(1, 1), stoneMat, stoneCount);
   for (let i = 0; i < stone.count; i++) {
-    const x = (i % 2 ? 1 : -1) * (1.95 + random() * 10);
-    const z = 2 - random() * 32;
+    let x;
+    let z;
+    if (grassland) {
+      const theta = (random() - 0.5) * Math.PI * 0.96;
+      const dist = 9 + random() * 34;
+      x = Math.sin(theta) * dist;
+      z = eye.z - Math.cos(theta) * dist;
+    } else {
+      x = (i % 2 ? 1 : -1) * (1.95 + random() * 10);
+      z = 2 - random() * 32;
+    }
     const scale = 0.045 + random() ** 2 * 0.28;
     dummy.position.set(x, heightAt(x, z) + scale * 0.12, z);
     dummy.rotation.set(random() * 3, random() * 6, random() * 4);
@@ -512,10 +570,30 @@ function treeLine(parent, random, textures, biome, heightAt) {
 
   const dummy = new Object3D();
   const tint = new Color();
+  const grassland = biome.ground === 'grassland';
   for (let i = 0; i < count; i++) {
-    const side = i % 2 ? 1 : -1;
-    const z = 3 - random() * 82;
-    const x = side * ((biome.weather === 'rain' ? 4.4 : 6.1) + random() * 28) * (z > -6 ? 1.22 : 1);
+    let x;
+    let z;
+    if (grassland) {
+      if (i < count * 0.72) {
+        // Far perimeter treeline framing the open hunting meadow
+        const theta = (random() - 0.5) * Math.PI * 0.94;
+        const dist = 37 + random() * 28;
+        x = Math.sin(theta) * dist;
+        z = eye.z - Math.cos(theta) * dist;
+      } else {
+        // Side flanks strictly outside the ±58° hunting arc
+        const side = i % 2 ? 1 : -1;
+        const angle = (59 + random() * 42) * Math.PI / 180;
+        const dist = 11 + random() * 34;
+        x = side * Math.sin(angle) * dist;
+        z = eye.z - Math.cos(angle) * dist;
+      }
+    } else {
+      const side = i % 2 ? 1 : -1;
+      z = 3 - random() * 82;
+      x = side * ((biome.weather === 'rain' ? 4.4 : 6.1) + random() * 28) * (z > -6 ? 1.22 : 1);
+    }
     const height = 3.2 + random() ** 0.9 * 7.0;
     const width = height * (0.52 + random() * 0.22);
     const floor = heightAt(x, z);
@@ -541,9 +619,12 @@ function treeLine(parent, random, textures, biome, heightAt) {
   }
   parent.add(trunks, foliage);
 
-  // Add a few fallen bark-textured logs along the range perimeter
+  // Add a few fallen bark-textured logs along the perimeter
   const logGeo = new CylinderGeometry(0.13, 0.17, 2.7, 9);
-  for (const [lx, lz, yaw] of [[-4.7, -6.2, 1.38], [5.1, -9.8, 1.72], [-5.4, -15.4, 1.25]]) {
+  const logs = grassland
+    ? [[-21, -29, 1.1], [23, -25, 2.05]]
+    : [[-4.7, -6.2, 1.38], [5.1, -9.8, 1.72], [-5.4, -15.4, 1.25]];
+  for (const [lx, lz, yaw] of logs) {
     const log = piece(parent, logGeo, trunkMat, lx, heightAt(lx, lz) + 0.11, lz, true);
     log.rotation.set(Math.PI / 2, yaw, 0.04);
   }
@@ -552,6 +633,7 @@ function treeLine(parent, random, textures, biome, heightAt) {
 function rockyRidge(scene, textures, biome, random) {
   const winter = biome.ground === 'snow';
   const desert = biome.ground === 'sand';
+  const grassland = biome.ground === 'grassland';
   const ringCount = 9;
   const segmentCount = 28;
   const positions = [];
@@ -562,7 +644,9 @@ function rockyRidge(scene, textures, biome, random) {
     ? [[-30, -52, 24, 13], [-13, -73, 24, 17], [15, -74, 24, 21], [38, -55, 25, 19], [-43, -34, 15, 8], [50, -36, 18, 11]]
     : desert
       ? [[-22, -26, 7.8, 8], [-34, -41, 13, 12], [-10, -63, 12, 10], [7, -72, 16, 13], [31, -49, 12, 14], [43, -30, 12, 9], [15, -42, 7, 9], [28, -56, 10, 8]]
-      : [[-34, -62, 24, 12], [-12, -78, 28, 15], [18, -76, 26, 16], [42, -58, 24, 13]];
+      : grassland
+        ? [[-56, -54, 26, 14], [-34, -76, 30, 18], [-6, -86, 32, 16], [26, -82, 30, 19], [56, -58, 28, 15]]
+        : [[-34, -62, 24, 12], [-12, -78, 28, 15], [18, -76, 26, 16], [42, -58, 24, 13]];
 
   const lower = new Color(winter ? '#8191a0' : desert ? '#aa6948' : '#7a756b');
   const upper = new Color(winter ? '#e5edf5' : desert ? '#cc8862' : '#968f82');
@@ -666,6 +750,8 @@ function makeWeather(scene, type, random) {
         void main() {
           float a = 1.0 - smoothstep(0.14, 0.49, length(gl_PointCoord - vec2(0.5)));
           gl_FragColor = vec4(0.88, 0.95, 0.98, a * fade * 0.79);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     }));
@@ -771,10 +857,16 @@ function makeDustMotes(scene, biome, sunDir, random) {
   points.frustumCulled = false;
   scene.add(points);
 
-  return (t, density) => {
-    time.value = t;
-    densityUniform.value = density;
-    geometry.setDrawRange(0, Math.round(count * density));
+  return {
+    update(t, density) {
+      if (!points.visible) return;
+      time.value = t;
+      densityUniform.value = density;
+      geometry.setDrawRange(0, Math.round(count * density));
+    },
+    setVisible(visible) {
+      points.visible = visible;
+    },
   };
 }
 
@@ -788,11 +880,17 @@ export function buildTerrain(scene, textures, biome, heightAt, sunDir = new Vect
   const weather = biome.weather ? makeWeather(scene, biome.weather, random) : null;
   const dust = makeDustMotes(scene, biome, sunDir, random);
 
-  return (now, density) => {
-    const t = now / 1000;
-    windTime.value = t;
-    if (water) water.value = t;
-    weather?.(t, density);
-    dust(t, density);
+  return {
+    update(now, density) {
+      const t = now / 1000;
+      windTime.value = t;
+      if (water) water.time.value = t;
+      weather?.(t, density);
+      dust.update(t, density);
+    },
+    setLighting(enabled, waterCfg, nextSunDir) {
+      dust.setVisible(enabled);
+      if (water && waterCfg) water.setLight(waterCfg, nextSunDir);
+    },
   };
 }

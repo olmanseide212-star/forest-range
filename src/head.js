@@ -1,6 +1,7 @@
 import { clamp } from './physics.js';
 
 export const yawLimit = 44;
+export const huntYawLimit = 60;
 export const downLimit = 68;
 export const upLimit = 19;
 const zeroPose = () => ({ yaw: 0, pitch: 0 });
@@ -29,6 +30,7 @@ export function createHeadControl() {
   let seenAt, samples, desired, view, filtered, anchor, history, pending, recovering, tracking;
   let reuse = false;
   let sensitivity = { yaw: 1, pitch: 1 };
+  let profile = { maxYaw: yawLimit, yawDeadzone: 2.5, yawHysteresis: 1.3, smoothTau: 95 };
   function clearSamples() { samples = []; }
   function reset() {
     step = neutral = left = right = down = latest = previousFrame = undefined;
@@ -52,6 +54,21 @@ export function createHeadControl() {
   }
   function setSensitivity(yaw, pitch) {
     if ([yaw, pitch].every(Number.isFinite)) sensitivity = { yaw: clamp(yaw, .5, 1.5), pitch: clamp(pitch, .5, 1.5) };
+  }
+  function setProfile({
+    maxYaw = yawLimit,
+    yawDeadzone = 2.5,
+    yawHysteresis = 1.3,
+    smoothTau = 95,
+  } = {}) {
+    profile = {
+      maxYaw: clamp(maxYaw, 20, 75),
+      yawDeadzone: clamp(yawDeadzone, 0.5, 8),
+      yawHysteresis: clamp(yawHysteresis, 0.4, 5),
+      smoothTau: clamp(smoothTau, 40, 260),
+    };
+    desired.yaw = clamp(desired.yaw, -profile.maxYaw, profile.maxYaw);
+    view.yaw = clamp(view.yaw, -profile.maxYaw, profile.maxYaw);
   }
   function read(pose, now) {
     if (!validPose(pose) || Math.abs(pose.yaw) > 80 || Math.abs(pose.pitch) > 70) {
@@ -86,13 +103,14 @@ export function createHeadControl() {
         filtered[axis] += error * (1 - Math.exp(-clamp(gap, 1, 100) / tau));
         // Hysteresis applies at every viewing angle, not just straight ahead.
         const offset = difference(filtered[axis], anchor[axis]);
-        const deadband = axis === 'yaw' ? 1.3 : 1.5;
+        const deadband = axis === 'yaw' ? profile.yawHysteresis : 1.5;
         if (Math.abs(offset) > deadband) anchor[axis] += offset - Math.sign(offset) * deadband;
       }
       const yawDelta = difference(anchor.yaw, neutral.yaw);
       const pitchDelta = difference(anchor.pitch, neutral.pitch);
       const toLeft = Math.sign(yawDelta) === Math.sign(left);
-      desired.yaw = yawLimit * clamp((Math.abs(yawDelta) - 2.5) / (Math.abs(toLeft ? left : right) - 2.5) * sensitivity.yaw, 0, 1) * (toLeft ? -1 : 1);
+      const yawSpan = Math.max(4, Math.abs(toLeft ? left : right) - profile.yawDeadzone);
+      desired.yaw = profile.maxYaw * clamp((Math.abs(yawDelta) - profile.yawDeadzone) / yawSpan * sensitivity.yaw, 0, 1) * (toLeft ? -1 : 1);
       const toDown = Math.sign(pitchDelta) === Math.sign(down);
       desired.pitch = (toDown ? downLimit : -upLimit) * clamp((Math.abs(pitchDelta) - 3) / (Math.abs(down) - 3) * sensitivity.pitch, 0, 1);
       return { step, tracked: true };
@@ -125,10 +143,10 @@ export function createHeadControl() {
     const delta = previousFrame === undefined ? 16 : clamp(now - previousFrame, 0, 80);
     previousFrame = now;
     if (!tracking || now - seenAt > 220) return { ...view };
-    const rate = 1 - Math.exp(-delta / 95);
+    const rate = 1 - Math.exp(-delta / profile.smoothTau);
     view.yaw += (desired.yaw - view.yaw) * rate;
     view.pitch += (desired.pitch - view.pitch) * rate;
     return { ...view };
   }
-  return { begin, reset, read, recenter, frame, exportCalibration, restore, setSensitivity };
+  return { begin, reset, read, recenter, frame, exportCalibration, restore, setSensitivity, setProfile };
 }

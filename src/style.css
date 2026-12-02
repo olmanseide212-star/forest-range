@@ -33,8 +33,8 @@ h1 { margin: 0; font-size: clamp(30px, 4vw, 47px); line-height: 1.15; letter-spa
 .scores { display: flex; border: 1px solid var(--edge); border-radius: 12px; background: #222b22; }
 .scores > div { padding: 8px 17px 9px; min-width: 75px; display: grid; gap: 2px; }
 .scores > div + div { border-left: 1px solid var(--edge); }
-.scores span, .telemetry span { font-size: 13px; color: var(--muted); }
-.scores strong { font-size: 24px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.scores span, .telemetry span { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.scores strong { font-size: 24px; line-height: 1.2; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .scores > div:last-child strong { color: var(--amber); }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 318px; align-items: stretch; gap: 16px; }
 .field-card, .controls { min-width: 0; background: #222a21; border: 1px solid var(--edge); border-radius: 17px; overflow: hidden; }
@@ -178,8 +178,11 @@ progress::-webkit-progress-value { background: #f0c46f; border-radius: 20px; }
 }
 
 .scene-picker {
-  display: flex; justify-content: space-between; align-items: center;
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
   gap: 12px; margin: 0 0 14px;
+}
+.scene-toggles {
+  display: flex; align-items: center; gap: 8px;
 }
 .scene-options {
   display: flex; align-items: stretch; gap: 2px;
@@ -213,6 +216,7 @@ progress::-webkit-progress-value { background: #f0c46f; border-radius: 20px; }
 .range-3d[data-biome="rain"] :is(.hands div,.steps li.active) { background:#344648; }
 @media (max-width: 520px) {
   .scene-picker { gap: 5px; }
+  .scene-toggles { gap: 5px; }
   .scene-options button, .quality-toggle { padding: 6px 7px; font-size: 13px; }
   .range-3d .look-controls { bottom: 36px; }
 }
@@ -223,3 +227,185 @@ progress::-webkit-progress-value { background: #f0c46f; border-radius: 20px; }
 .calibration-options p { margin: 8px 0 0; line-height: 1.6; }
 .head-settings label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
 .head-settings input { min-width: 0; flex: 1; }
+
+.range-3d[data-biome="grassland"] {
+  --edge: #534c37;
+  --muted: #cfc7ae;
+  --amber: #f2c56e;
+  --green: #c9d594;
+  background: radial-gradient(ellipse at 22% 0%, #3b3522, transparent 58%), #1e1d16;
+}
+.range-3d[data-biome="grassland"] :is(.field-card, .controls, .scores) { background: #27251c; }
+.range-3d[data-biome="grassland"] .input-status { background: #373324; }
+.range-3d[data-biome="grassland"] :is(.hands div, .steps li.active) { background: #383526; }
+
+.hunt-compass {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #18221de8;
+  border: 1px solid #eff6db40;
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: #f4f6ea;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.hunt-compass span { color: var(--muted); }
+.hunt-compass strong { min-width: 34px; text-align: center; color: var(--amber); font-weight: 700; }
+.hunt-compass-track {
+  position: relative;
+  width: 96px;
+  height: 4px;
+  border-radius: 99px;
+  background: #ffffff28;
+}
+.hunt-compass-track::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  width: 1px;
+  height: 10px;
+  background: #ffffff52;
+}
+.hunt-compass-track i {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 8px #f0c46f99;
+  transform: translate(-50%, -50%);
+}
+.hunt-reticle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  border-radius: 50%;
+  border: 1.5px solid #ffe4a899;
+  box-shadow: 0 0 0 1px #00000044;
+  transition: border-color .12s ease, transform .12s ease;
+}
+.hunt-reticle.locked {
+  border-color: #f3a65c;
+  transform: translate(-50%, -50%) scale(1.12);
+}
+.hunt-reticle.vital {
+  border-color: #ffe37a;
+  box-shadow: 0 0 12px #ffd85c88;
+}
+.hunt-reticle::before, .hunt-reticle::after {
+  content: "";
+  position: absolute;
+  background: #ffe4a8cc;
+}
+.hunt-reticle::before { left: 50%; top: 50%; width: 4px; height: 4px; border-radius: 50%; transform: translate(-50%, -50%); }
+.hunt-reticle::after { left: 50%; top: -5px; width: 1.5px; height: 5px; transform: translateX(-50%); }
+
+.mode-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: radial-gradient(circle at 50% 24%, #2c2a1de6, #111511f2 72%);
+  backdrop-filter: blur(8px);
+}
+.mode-dialog {
+  width: min(760px, 100%);
+  background: #23271f;
+  border: 1px solid #595541;
+  border-radius: 20px;
+  padding: clamp(20px, 4vw, 32px);
+  box-shadow: 0 28px 70px #00000080;
+}
+.mode-dialog-head h2 {
+  margin: 8px 0 6px;
+  font-size: clamp(24px, 3.6vw, 34px);
+  letter-spacing: -.03em;
+}
+.mode-dialog-head p {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.mode-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.mode-card {
+  display: grid;
+  gap: 10px;
+  text-align: left;
+  align-content: start;
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid #4e5846;
+  background: linear-gradient(160deg, #2d3428, #20251d);
+  color: #edf0e6;
+  transition: transform .16s ease, border-color .16s ease, background .16s ease;
+}
+.mode-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--amber);
+  background: linear-gradient(160deg, #363e2e, #262b22);
+}
+.mode-card-hunt {
+  border-color: #7c6742;
+  background: linear-gradient(160deg, #383020, #232018);
+}
+.mode-card-hunt:hover {
+  border-color: #f6cf7f;
+  background: linear-gradient(160deg, #443924, #2a261c);
+}
+.mode-badge {
+  justify-self: start;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 99px;
+  color: #252214;
+  background: var(--amber);
+}
+.mode-card strong {
+  font-size: 18px;
+  line-height: 1.25;
+}
+.mode-card p {
+  margin: 0;
+  color: #d6dccf;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.55;
+}
+.mode-meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 500;
+  padding-top: 6px;
+  border-top: 1px solid #ffffff16;
+}
+.mode-dialog-foot {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+}
+.mode-dialog-foot a {
+  text-decoration: none;
+  font-size: 13px;
+  border-radius: 6px;
+}
+@media (max-width: 640px) {
+  .mode-cards { grid-template-columns: 1fr; }
+  .hunt-compass { display: none; }
+}

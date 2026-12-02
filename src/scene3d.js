@@ -2,8 +2,8 @@ import {
   ACESFilmicToneMapping, BoxGeometry, BufferGeometry, CanvasTexture, CatmullRomCurve3,
   CircleGeometry, Color, ConeGeometry, CylinderGeometry, DirectionalLight,
   Float32BufferAttribute, FogExp2, Group, HalfFloatType, HemisphereLight, Line,
-  LineDashedMaterial, MeshBasicMaterial, MeshStandardMaterial, PCFSoftShadowMap,
-  PerspectiveCamera, PMREMGenerator, Scene, SphereGeometry, SRGBColorSpace,
+  LineDashedMaterial, Matrix4, MeshBasicMaterial, MeshStandardMaterial, PCFSoftShadowMap,
+  PerspectiveCamera, PMREMGenerator, Quaternion, Scene, SphereGeometry, SRGBColorSpace,
   TubeGeometry, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
@@ -15,6 +15,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { buildTerrain, beam, groundHeight, piece, seededRandom } from './terrain3d.js';
 import { loadBiomeTextures } from './textures3d.js';
 import { createAvatar } from './avatar3d.js';
+import { createPreyField } from './prey3d.js';
 import { biomes, biomeKey, sunDirectionFromAngles } from './biomes.js';
 import { bowHeight, eye, face, shooter } from './physics3d.js';
 
@@ -52,58 +53,58 @@ const VignetteShader = {
   `,
 };
 
-function configureSky(sky, biome, sunDir) {
+function configureSky(sky, skyCfg, sunDir) {
   const uniforms = sky.material.uniforms;
-  uniforms.turbidity.value = biome.sky.turbidity;
-  uniforms.rayleigh.value = biome.sky.rayleigh;
-  uniforms.mieCoefficient.value = biome.sky.mieCoefficient;
-  uniforms.mieDirectionalG.value = biome.sky.mieDirectionalG;
+  uniforms.turbidity.value = skyCfg.turbidity;
+  uniforms.rayleigh.value = skyCfg.rayleigh;
+  uniforms.mieCoefficient.value = skyCfg.mieCoefficient;
+  uniforms.mieDirectionalG.value = skyCfg.mieDirectionalG;
   uniforms.sunPosition.value.copy(sunDir).multiplyScalar(400);
 }
 
-function skyAndLight(renderer, scene, group, biome, reduced) {
-  const sunDir = sunDirectionFromAngles(biome.sun.elevation, biome.sun.azimuth);
-  scene.background = new Color(biome.fog);
-  scene.fog = new FogExp2(biome.fog, biome.density);
-
-  const sky = new Sky();
-  sky.scale.setScalar(200);
-  configureSky(sky, biome, sunDir);
-  group.add(sky);
-
-  // Build static environment map once per biome switch for realistic PBR reflections
+function buildEnvMap(renderer, skyCfg, sunDir) {
   const envScene = new Scene();
   const envSky = new Sky();
   envSky.scale.setScalar(200);
-  configureSky(envSky, biome, sunDir);
+  configureSky(envSky, skyCfg, sunDir);
   envScene.add(envSky);
   const pmrem = new PMREMGenerator(renderer);
   const pmremRT = pmrem.fromScene(envScene, 0.04);
-  scene.environment = pmremRT.texture;
-  scene.environmentIntensity = biome.terrain.envIntensity;
   pmrem.dispose();
   envSky.geometry.dispose();
   envSky.material.dispose();
+  return pmremRT;
+}
 
-  group.add(new HemisphereLight(...biome.hemi));
+function skyAndLight(group, biome, reduced) {
+  const sunDir = sunDirectionFromAngles(biome.sun.elevation, biome.sun.azimuth);
+  const wide = biome.ground === 'grassland';
+
+  const sky = new Sky();
+  sky.scale.setScalar(200);
+  configureSky(sky, biome.sky, sunDir);
+  group.add(sky);
+
+  const hemi = new HemisphereLight(...biome.hemi);
+  group.add(hemi);
 
   const sun = new DirectionalLight(biome.sun.color, biome.sun.intensity);
-  sun.target.position.set(0, 0, -10);
-  sun.position.copy(sun.target.position).addScaledVector(sunDir, 28);
+  sun.target.position.set(0, 0, wide ? -20 : -10);
+  sun.position.copy(sun.target.position).addScaledVector(sunDir, wide ? 36 : 28);
   sun.castShadow = true;
   sun.shadow.mapSize.setScalar(reduced ? 1024 : 2048);
   const shadow = sun.shadow.camera;
-  shadow.left = -18;
-  shadow.right = 18;
-  shadow.top = 16;
-  shadow.bottom = -16;
+  shadow.left = wide ? -32 : -18;
+  shadow.right = wide ? 32 : 18;
+  shadow.top = wide ? 26 : 16;
+  shadow.bottom = wide ? -26 : -16;
   shadow.near = 1;
-  shadow.far = 65;
+  shadow.far = wide ? 85 : 65;
   sun.shadow.normalBias = 0.035;
   sun.shadow.bias = -0.00025;
   group.add(sun, sun.target);
 
-  return { sun, sunDir, pmremRT };
+  return { sky, sun, hemi, sunDir };
 }
 
 function box(parent, material, size, location) {
@@ -155,6 +156,31 @@ function addFences(scene, material, biome, heightAt) {
   scene.add(crate);
   woodBeam(scene, material, [-2.9, 0.055, -2.48], [-1.98, 0.04, -2.43], 0.09, 0.16);
   woodBeam(scene, material, [1.95, 0.04, -2.43], [2.92, 0.05, -2.48], 0.09, 0.16);
+}
+
+function addHuntingStand(scene, material, heightAt) {
+  // Low rustic timber blind rail around the stationary hunting stand, well below -14° shots.
+  const radius = 1.52;
+  const angles = [-72, -36, 0, 36, 72].map(d => d * radians);
+  const posts = angles.map(a => {
+    const x = eye.x + Math.sin(a) * radius;
+    const z = eye.z - Math.cos(a) * radius;
+    const floor = heightAt(x, z);
+    const postH = 0.64;
+    const post = box(scene, material, [0.11, postH, 0.11], [x, floor + postH / 2 - 0.02, z]);
+    post.rotation.y = -a;
+    return [x, floor, z];
+  });
+  for (let i = 0; i < posts.length - 1; i++) {
+    const [ax, af, az] = posts[i];
+    const [bx, bf, bz] = posts[i + 1];
+    woodBeam(scene, material, [ax, af + 0.58, az], [bx, bf + 0.58, bz], 0.075, 0.105);
+    woodBeam(scene, material, [ax, af + 0.28, az], [bx, bf + 0.28, bz], 0.055, 0.075);
+  }
+  // Grounded weathered planks under the hunter's boots
+  for (let i = -2; i <= 2; i++) {
+    box(scene, material, [1.5, 0.036, 0.24], [0, 0.015, eye.z + i * 0.26]);
+  }
 }
 
 function paintedTarget() {
@@ -228,13 +254,21 @@ function arrowModel() {
 }
 
 function equipBow(scene) {
+  // Pivot around the player's standing eye position so head-yaw rotates avatar + bow together in Hunt mode.
+  const rig = new Group();
+  rig.position.set(eye.x, 0, eye.z);
+  scene.add(rig);
+  const rigInner = new Group();
+  rigInner.position.set(-eye.x, 0, -eye.z);
+  rig.add(rigInner);
+
   const bow = new Group();
-  scene.add(bow);
+  rigInner.add(bow);
   const hardwood = new MeshStandardMaterial({ color: '#835132', roughness: 0.47 });
   const trim = new MeshStandardMaterial({ color: '#c4955e', roughness: 0.55 });
   const cord = new MeshStandardMaterial({ color: '#d8c9a7', roughness: 0.92 });
   const glove = new MeshStandardMaterial({ color: '#382d23', roughness: 0.97 });
-  const poseBody = createAvatar(scene);
+  const poseBody = createAvatar(rigInner);
   const outline = [
     [-0.54, 0.17], [-0.47, 0.09], [-0.33, -0.025], [-0.14, -0.061],
     [0, -0.035], [0.14, -0.061], [0.33, -0.025], [0.47, 0.09], [0.54, 0.17],
@@ -259,21 +293,23 @@ function equipBow(scene) {
   const gripPosition = new Vector3();
   const rightHand = restHand.clone();
   const offset = new Vector3(0.048, -0.047, 0.016);
-  const stringWorld = new Vector3();
+  const stringLocal = new Vector3();
   const drawPoint = new Vector3();
-  return (angle, power, loaded, now) => {
+  return (angle, power, loaded, now, aimYaw = 0, hunting = false) => {
+    rig.rotation.y = hunting ? -aimYaw * radians : 0;
     bow.position.set(shooter.x, bowHeight(angle), shooter.z);
-    bow.rotation.set(angle * radians, -0.026, -0.055);
+    bow.rotation.set(angle * radians, hunting ? -0.014 : -0.026, -0.055);
     bow.scale.setScalar(0.84);
     drawPoint.set(0, 0, 0.17 + (loaded ? 0.12 + power * 0.38 : 0));
     orientTube(stringParts[0], lowerTip, drawPoint, 0.004);
     orientTube(stringParts[1], drawPoint, upperTip, 0.004);
     nocked.visible = loaded;
     nocked.position.set(0.01, 0.002, drawPoint.z - 0.69);
-    bow.updateMatrixWorld();
-    gripPosition.copy(gripAnchor).applyMatrix4(bow.matrixWorld);
+    // Transform into rigInner local space (shared with avatar bones) to avoid double-rotating with rig.
+    bow.updateMatrix();
+    gripPosition.copy(gripAnchor).applyMatrix4(bow.matrix);
     if (loaded) {
-      rightHand.lerp(stringWorld.copy(drawPoint).applyMatrix4(bow.matrixWorld).add(offset), 0.68);
+      rightHand.lerp(stringLocal.copy(drawPoint).applyMatrix4(bow.matrix).add(offset), 0.68);
     } else rightHand.lerp(restHand, 0.22);
     poseBody(gripPosition, rightHand, now);
   };
@@ -295,12 +331,18 @@ export function createScene3d(canvas, initialBiome) {
   camera.rotation.order = 'YXZ';
 
   const targetWood = new MeshStandardMaterial({ color: '#9c8666', roughness: 0.91 });
-  addTarget(scene, targetWood);
+  const targetGroup = new Group();
+  scene.add(targetGroup);
+  addTarget(targetGroup, targetWood);
   const updateBow = equipBow(scene);
 
+  let gameMode = 'range';
+  let preyField = null;
   let biomeId;
   let environment;
-  let updateWeather;
+  let terrain;
+  let currentHeightAt = () => 0;
+  let lighting = true;
   let reduced = false;
   let sun;
   let width = 0;
@@ -321,10 +363,62 @@ export function createScene3d(canvas, initialBiome) {
   composer.addPass(vignettePass);
   composer.addPass(outputPass);
 
+  function applyLighting() {
+    if (!environment || !biomeId) return;
+    const biome = biomes[biomeId];
+    const preset = lighting ? biome : biome.plain;
+    const sunDir = sunDirectionFromAngles(preset.sun.elevation, preset.sun.azimuth);
+
+    scene.background = new Color(preset.fog);
+    scene.fog = new FogExp2(preset.fog, preset.density);
+    configureSky(environment.sky, preset.sky, sunDir);
+
+    environment.hemi.color.set(preset.hemi[0]);
+    environment.hemi.groundColor.set(preset.hemi[1]);
+    environment.hemi.intensity = preset.hemi[2];
+
+    const wide = biome.ground === 'grassland';
+    sun.color.set(preset.sun.color);
+    sun.intensity = preset.sun.intensity;
+    sun.target.position.set(0, 0, wide ? -20 : -10);
+    sun.position.copy(sun.target.position).addScaledVector(sunDir, wide ? 36 : 28);
+    sun.castShadow = lighting;
+    renderer.shadowMap.enabled = lighting;
+
+    if (lighting) {
+      if (!environment.pmremRT) {
+        const cinSunDir = sunDirectionFromAngles(biome.sun.elevation, biome.sun.azimuth);
+        environment.pmremRT = buildEnvMap(renderer, biome.sky, cinSunDir);
+      }
+      scene.environment = environment.pmremRT.texture;
+      scene.environmentIntensity = biome.terrain.envIntensity;
+    } else {
+      scene.environment = null;
+      scene.environmentIntensity = 0;
+    }
+
+    renderer.toneMappingExposure = preset.exposure;
+    bloomPass.enabled = lighting && !reduced;
+    bloomPass.strength = biome.bloomStrength;
+    bloomPass.threshold = biome.bloomThreshold;
+    vignettePass.enabled = lighting;
+    vignettePass.uniforms.uDarkness.value = biome.vignette;
+
+    terrain?.setLighting(lighting, preset.water ?? biome.water, sunDir);
+
+    if (lighting) {
+      renderer.shadowMap.needsUpdate = true;
+      lastShadow = -Infinity;
+    } else {
+      renderer.shadowMap.needsUpdate = false;
+    }
+  }
+
   function setBiome(key) {
     const next = biomeKey(key);
     if (next === biomeId && environment) return;
     if (environment) {
+      scene.environment = null;
       scene.remove(environment.group);
       const geometries = new Set();
       const materials = new Set();
@@ -345,14 +439,9 @@ export function createScene3d(canvas, initialBiome) {
     const group = new Group();
     scene.add(group);
     const textures = loadBiomeTextures(renderer, biome);
-    const { sun: dirSun, sunDir, pmremRT } = skyAndLight(renderer, scene, group, biome, reduced);
+    const { sky, sun: dirSun, hemi, sunDir } = skyAndLight(group, biome, reduced);
     sun = dirSun;
-    environment = { group, textures, pmremRT };
-
-    renderer.toneMappingExposure = biome.exposure;
-    bloomPass.strength = biome.bloomStrength;
-    bloomPass.threshold = biome.bloomThreshold;
-    vignettePass.uniforms.uDarkness.value = biome.vignette;
+    environment = { group, textures, sky, hemi, pmremRT: null };
 
     targetWood.map = textures.woodColor;
     targetWood.normalMap = textures.woodNormal;
@@ -360,7 +449,8 @@ export function createScene3d(canvas, initialBiome) {
     targetWood.needsUpdate = true;
 
     const heightAt = (x, z) => groundHeight(x, z, biome);
-    updateWeather = buildTerrain(group, textures, biome, heightAt, sunDir);
+    currentHeightAt = heightAt;
+    terrain = buildTerrain(group, textures, biome, heightAt, sunDir);
     const wood = new MeshStandardMaterial({
       color: biome.weather === 'rain' ? '#9d8d72' : '#bba386',
       map: textures.woodColor,
@@ -368,14 +458,21 @@ export function createScene3d(canvas, initialBiome) {
       normalScale: new Vector2(0.45, 0.45),
       roughness: biome.weather === 'rain' ? 0.69 : 0.92,
     });
-    addFences(group, wood, biome, heightAt);
-    renderer.shadowMap.needsUpdate = true;
+    if (biome.fence > 0) addFences(group, wood, biome, heightAt);
+    if (biome.ground === 'grassland') addHuntingStand(group, wood, heightAt);
+    applyLighting();
+  }
+
+  function setMode(nextMode) {
+    gameMode = nextMode === 'hunt' ? 'hunt' : 'range';
+    targetGroup.visible = gameMode !== 'hunt';
+    if (preyField) preyField.setVisible(gameMode === 'hunt');
   }
 
   function setReduced(value) {
     reduced = value;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, reduced ? 1 : 1.6));
-    bloomPass.enabled = !reduced;
+    bloomPass.enabled = lighting && !reduced;
 
     renderTarget.dispose();
     renderTarget = new WebGLRenderTarget(Math.max(1, width), Math.max(1, height), {
@@ -392,7 +489,15 @@ export function createScene3d(canvas, initialBiome) {
     sun.shadow.dispose();
     sun.shadow.map = null;
     sun.shadow.mapSize.setScalar(reduced ? 1024 : 2048);
-    renderer.shadowMap.needsUpdate = true;
+    renderer.shadowMap.needsUpdate = lighting;
+    if (lighting) lastShadow = -Infinity;
+  }
+
+  function setLighting(value) {
+    const next = Boolean(value);
+    if (next === lighting) return;
+    lighting = next;
+    applyLighting();
   }
 
   setBiome(initialBiome);
@@ -410,9 +515,16 @@ export function createScene3d(canvas, initialBiome) {
     new MeshBasicMaterial({ color: '#edba5d', transparent: true, opacity: 0.92 }), 0, 0, 0, false);
   const direction = new Vector3();
   const defaultAxis = new Vector3(0, 0, -1);
+  const invMatrix = new Matrix4();
+  const bodyQuat = new Quaternion();
+  const invQuat = new Quaternion();
+  const localHitPos = new Vector3();
+  const localHitDir = new Vector3();
+  const worldHitPos = new Vector3();
+  let pinnedHit = null;
   let previousPreview;
 
-  function draw({ angle, power, loaded, preview, active, hit, now, cameraYaw, cameraPitch }) {
+  function draw({ angle, power, loaded, preview, active, hit, now, cameraYaw, cameraPitch, prey }) {
     if (canvas.clientWidth !== width || canvas.clientHeight !== height) {
       width = Math.max(1, canvas.clientWidth);
       height = Math.max(1, canvas.clientHeight);
@@ -424,12 +536,26 @@ export function createScene3d(canvas, initialBiome) {
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
     }
-    const lean = Math.max(0, cameraPitch) / 68;
-    camera.position.set(eye.x, eye.y - lean * 0.032, eye.z - lean * 0.105);
-    camera.rotation.set(-0.119 - cameraPitch * radians, -cameraYaw * radians, 0);
-    updateWeather(now, reduced ? 0.46 : 1);
-    updateBow(angle, power, loaded, now);
-    if (now - lastShadow > (reduced ? 190 : 95)) {
+    const hunting = gameMode === 'hunt';
+    if (hunting && prey) {
+      if (!preyField) preyField = createPreyField(scene, prey);
+      preyField.setVisible(true);
+      preyField.sync(prey);
+    } else if (preyField) {
+      preyField.setVisible(false);
+    }
+    if (hunting) {
+      const clampedPitch = Math.max(-10, Math.min(12, cameraPitch * 0.22));
+      camera.position.set(eye.x, eye.y, eye.z);
+      camera.rotation.set(-0.119 - clampedPitch * radians, -cameraYaw * radians, 0);
+    } else {
+      const lean = Math.max(0, cameraPitch) / 68;
+      camera.position.set(eye.x, eye.y - lean * 0.032, eye.z - lean * 0.105);
+      camera.rotation.set(-0.119 - cameraPitch * radians, -cameraYaw * radians, 0);
+    }
+    terrain.update(now, reduced ? 0.46 : 1);
+    updateBow(angle, power, loaded, now, cameraYaw, hunting);
+    if (lighting && now - lastShadow > (reduced ? 190 : 95)) {
       renderer.shadowMap.needsUpdate = true;
       lastShadow = now;
     }
@@ -447,17 +573,72 @@ export function createScene3d(canvas, initialBiome) {
     }
     previousPreview = preview;
     arrow.visible = Boolean(active || hit);
-    impactMark.visible = !active && Boolean(hit?.flight.rings);
+    const huntHit = !active && Boolean(hit?.huntResult);
+    impactMark.visible = !active && (Boolean(hit?.flight.rings) || (huntHit && now - hit.finished < 1400));
     if (arrow.visible) {
       const flight = active?.flight ?? hit.flight;
-      const t = active ? Math.min(flight.end, (now - active.started) / 1000) : flight.end;
-      const p = flight.position(t), v = flight.direction(t);
-      arrow.position.set(p.x, p.y, p.z + (impactMark.visible ? 0.013 : 0));
-      arrow.quaternion.setFromUnitVectors(defaultAxis, direction.set(v.x, v.y, v.z).normalize());
-      if (impactMark.visible) impactMark.position.set(p.x, p.y, p.z + 0.017);
+      if (huntHit && preyField) {
+        const preyId = hit.huntResult.preyId;
+        const bodyGroup = preyField.getBodyGroup(preyId);
+        const root = preyField.getMeshRoot(preyId);
+        if (bodyGroup && root?.visible) {
+          root.updateMatrixWorld(true);
+          if (pinnedHit !== hit) {
+            pinnedHit = hit;
+            const tHit = hit.hitTime ?? flight.end;
+            const p = hit.huntResult.point;
+            const v = flight.direction(tHit);
+            invMatrix.copy(bodyGroup.matrixWorld).invert();
+            localHitPos.set(p.x, p.y, p.z).applyMatrix4(invMatrix);
+            bodyGroup.getWorldQuaternion(bodyQuat);
+            invQuat.copy(bodyQuat).invert();
+            localHitDir.set(v.x, v.y, v.z).normalize().applyQuaternion(invQuat);
+          }
+          worldHitPos.copy(localHitPos).applyMatrix4(bodyGroup.matrixWorld);
+          bodyGroup.getWorldQuaternion(bodyQuat);
+          direction.copy(localHitDir).applyQuaternion(bodyQuat).normalize();
+          arrow.position.copy(worldHitPos);
+          arrow.quaternion.setFromUnitVectors(defaultAxis, direction);
+          if (impactMark.visible) {
+            impactMark.material.color.set(hit.huntResult.zone === 'vital' ? '#ffe078' : '#ee9c56');
+            impactMark.scale.setScalar(hit.huntResult.zone === 'vital' ? 2.1 : 1.5);
+            impactMark.position.copy(worldHitPos);
+            impactMark.lookAt(camera.position);
+          }
+        } else {
+          arrow.visible = false;
+          impactMark.visible = false;
+        }
+      } else {
+        pinnedHit = null;
+        const t = active ? Math.min(flight.end, (now - active.started) / 1000) : (hit.hitTime ?? flight.end);
+        const p = flight.position(t), v = flight.direction(t);
+        arrow.position.set(p.x, p.y, p.z + (impactMark.visible ? 0.013 : 0));
+        arrow.quaternion.setFromUnitVectors(defaultAxis, direction.set(v.x, v.y, v.z).normalize());
+        if (impactMark.visible) {
+          impactMark.material.color.set('#edba5d');
+          impactMark.scale.setScalar(1);
+          impactMark.rotation.set(0, 0, 0);
+          impactMark.position.set(p.x, p.y, p.z + 0.017);
+        }
+      }
+    } else {
+      pinnedHit = null;
     }
-    composer.render();
+    if (lighting) {
+      composer.render();
+    } else {
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+    }
   }
 
-  return { draw, setBiome, setReduced };
+  return {
+    draw,
+    setBiome,
+    setMode,
+    setReduced,
+    setLighting,
+    heightAt: (x, z) => currentHeightAt(x, z),
+  };
 }

@@ -16,6 +16,7 @@
         <div><div class="wordmark" lang="en">PINE RANGE</div><div class="brand-sub">松林靶场</div></div>
       </div>
       <div class="toolbar">
+        <button type="button" class="quiet" id="switch-mode">切换模式</button>
         <a class="view-link quiet" id="switch-view" href="?view=3d">第一人称 3D</a>
         <button type="button" class="quiet" id="reset">清空成绩</button>
         <button type="button" class="primary" id="camera-start">开启摄像头</button>
@@ -25,20 +26,23 @@
     <section class="intro" aria-labelledby="title">
       <div><h1 id="title">户外射箭训练</h1><p id="subtitle">拉弓、预判轨迹，再放箭验证。</p></div>
       <div class="scores" aria-label="本轮成绩">
-        <div><span>发射</span><strong id="shot-count">00</strong></div>
-        <div><span>累计环数</span><strong id="score-total">00</strong></div>
-        <div><span>最佳</span><strong id="score-best">—</strong></div>
+        <div><span id="stat-1-label">发射</span><strong id="shot-count">00</strong></div>
+        <div><span id="stat-2-label">累计环数</span><strong id="score-total">00</strong></div>
+        <div><span id="stat-3-label">最佳</span><strong id="score-best">—</strong></div>
       </div>
     </section>
 
     <div class="scene-picker" id="scene-picker" hidden>
-      <div class="scene-options" role="group" aria-label="场景">
+      <div class="scene-options" id="scene-options" role="group" aria-label="场景">
         <button type="button" data-scene="mud" aria-pressed="true">泥地</button>
         <button type="button" data-scene="snow" aria-pressed="false">雪地</button>
         <button type="button" data-scene="desert" aria-pressed="false">沙漠</button>
         <button type="button" data-scene="rain" aria-pressed="false">雨中森林</button>
       </div>
-      <button class="quality-toggle" type="button" id="quality-toggle" aria-pressed="false">画质 · 标准</button>
+      <div class="scene-toggles">
+        <button class="quality-toggle" type="button" id="lighting-toggle" aria-pressed="true" title="切换动态阴影、黄金暮色天空、环境反射、泛光与暗角等光影效果">光影 · 开</button>
+        <button class="quality-toggle" type="button" id="quality-toggle" aria-pressed="false">画质 · 标准</button>
+      </div>
     </div>
 
     <div class="layout">
@@ -47,8 +51,15 @@
           <canvas id="range" width="1200" height="665" aria-label="射箭靶场，鼠标模式可按住并向左拖动，松手发射" tabindex="0"></canvas>
           <div class="field-top">
             <span class="field-tag"><span class="status-dot"></span><span id="mode-label">鼠标练习</span></span>
+            <div class="hunt-compass" id="hunt-compass" hidden aria-label="前方 ±60° 瞄准方位">
+              <span>-60°</span>
+              <div class="hunt-compass-track"><i id="hunt-compass-pin"></i></div>
+              <strong id="hunt-yaw-readout">0°</strong>
+              <span>+60°</span>
+            </div>
             <label class="field-tag toggle"><input type="checkbox" id="trajectory" checked> 轨迹预览</label>
           </div>
+          <div class="hunt-reticle" id="hunt-reticle" hidden aria-hidden="true"></div>
           <div class="look-controls" id="look-controls" hidden aria-label="鼠标模式环顾">
             <button type="button" id="look-left" aria-label="向左看">A</button>
             <button type="button" id="look-right" aria-label="向右看">D</button>
@@ -60,7 +71,7 @@
         <div class="telemetry">
           <div class="power"><div><span>拉弓力度</span><strong id="power-value">0%</strong></div><progress id="power-bar" max="100" value="0" aria-label="拉弓力度"></progress></div>
           <div class="readout"><span>瞄准角度</span><strong id="angle-value">+12°</strong></div>
-          <div class="readout"><span>预测命中</span><strong id="prediction">—</strong></div>
+          <div class="readout"><span id="prediction-label">预测命中</span><strong id="prediction">—</strong></div>
           <div class="readout" title="忽略靶面阻挡，算到箭落地为止"><span>理论射程</span><strong id="range-value">—</strong></div>
         </div>
       </section>
@@ -107,6 +118,36 @@
     </div>
     <footer class="footer"><span>轨迹模型 · 恒定重力，忽略空气阻力</span><span>摄像头画面仅在本机处理</span></footer>
   </main>
+
+  <div class="mode-overlay" id="mode-select" role="dialog" aria-modal="true" aria-labelledby="mode-select-title" hidden>
+    <div class="mode-dialog">
+      <div class="mode-dialog-head">
+        <div>
+          <div class="wordmark" lang="en">PINE RANGE</div>
+          <h2 id="mode-select-title">选择射箭模式</h2>
+          <p>两种模式均支持摄像头手势/头部体感与鼠标体验，无需键盘移动。</p>
+        </div>
+      </div>
+      <div class="mode-cards">
+        <button type="button" class="mode-card" id="pick-range">
+          <span class="mode-badge">经典 12 m 靶场</span>
+          <strong>松林靶场 · Target Range</strong>
+          <p>四种地貌场景（泥地 / 雪地 / 沙漠 / 雨中森林），固定圆靶环数训练与弹道观察。</p>
+          <span class="mode-meta">保留原有手势与计分规则 · 可随时切 2D</span>
+        </button>
+        <button type="button" class="mode-card mode-card-hunt" id="pick-hunt">
+          <span class="mode-badge">新增 3D 狩猎台</span>
+          <strong>草原狩猎 · Grassland Hunt</strong>
+          <p>驻足黄金暮色高地草甸：转头控制左右瞄准（±60°），左手控仰角，右手拉弦猎鹿捕兔。</p>
+          <span class="mode-meta">每轮 5 只猎物 · 要害 100 分 / 躯干 30 分</span>
+        </button>
+      </div>
+      <div class="mode-dialog-foot">
+        <a class="text-button" href="?mode=range" id="pick-range-2d">直接进入 2D 侧视靶场</a>
+      </div>
+    </div>
+  </div>
+
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

@@ -65,6 +65,13 @@ export function pullDistance(low, high, independentLift = false) {
 }
 
 export function createGestureController({ neutralAngle = 12, independentLift = false } = {}) {
+  let aimConfig = {
+    neutralAngle,
+    minAngle: bounds.min,
+    maxAngle: bounds.max,
+    aimScale: 128,
+    aimSmoothing: 0.32,
+  };
   let stage = 'ready';
   let previousTime = -Infinity;
   let nockFrames = 0;
@@ -77,6 +84,23 @@ export function createGestureController({ neutralAngle = 12, independentLift = f
   let calibration;
   let missingSince;
   let sceneResumeUntil;
+
+  function setAimConfig({
+    neutralAngle: nextNeutral = neutralAngle,
+    minAngle = bounds.min,
+    maxAngle = bounds.max,
+    aimScale = 128,
+    aimSmoothing = 0.32,
+  } = {}) {
+    aimConfig = {
+      neutralAngle: nextNeutral,
+      minAngle,
+      maxAngle,
+      aimScale,
+      aimSmoothing,
+    };
+    aim = clamp(aim, minAngle, maxAngle);
+  }
 
   function cancel() {
     stage = 'ready';
@@ -107,7 +131,7 @@ export function createGestureController({ neutralAngle = 12, independentLift = f
       axisX: (high.pullX - low.pullX) / span,
       axisY: drawDeltaY(low, high, independentLift) / span,
     };
-    aim = neutralAngle;
+    aim = aimConfig.neutralAngle;
     previousTime = -Infinity;
     cancel();
   }
@@ -123,8 +147,12 @@ export function createGestureController({ neutralAngle = 12, independentLift = f
     previousTime = now;
     const aimY = hand?.aimY ?? leftY;
     if (calibration && Number.isFinite(aimY) && openFrames === 0) {
-      const adjusted = clamp(neutralAngle + (calibration.low.aimY - aimY) * 128, bounds.min, bounds.max);
-      aim = lerp(aim, adjusted, 0.32);
+      const adjusted = clamp(
+        aimConfig.neutralAngle + (calibration.low.aimY - aimY) * aimConfig.aimScale,
+        aimConfig.minAngle,
+        aimConfig.maxAngle,
+      );
+      aim = lerp(aim, adjusted, aimConfig.aimSmoothing);
     }
     if (!hand) {
       if (stage !== 'ready') {
@@ -188,5 +216,5 @@ export function createGestureController({ neutralAngle = 12, independentLift = f
     return { stage, aim, power, shot: false };
   }
 
-  return { configure, update, cancel, pauseForSceneChange };
+  return { configure, update, cancel, pauseForSceneChange, setAimConfig };
 }
