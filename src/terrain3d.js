@@ -1,7 +1,8 @@
 import {
-  BufferGeometry, Color, DodecahedronGeometry, DoubleSide,
-  Float32BufferAttribute, InstancedMesh, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, Points,
-  PlaneGeometry, ShaderMaterial, Vector2, Vector3,
+  AdditiveBlending, BufferGeometry, Color, CylinderGeometry, DodecahedronGeometry, DoubleSide,
+  Float32BufferAttribute, InstancedMesh, LineBasicMaterial, LineSegments, Mesh,
+  MeshDepthMaterial, MeshStandardMaterial, Object3D, Points, PlaneGeometry,
+  RGBADepthPacking, ShaderMaterial, Vector2, Vector3,
 } from 'three';
 import { eye } from './physics3d.js';
 
@@ -22,18 +23,34 @@ const poolLayouts = [
 
 export function groundHeight(x, z, biome) {
   const verge = Math.min(1, Math.max(0, (Math.abs(x) - 2) / 7));
+  const bank = Math.min(1, Math.max(0, (Math.abs(x) - 3.8) / 13));
+  const rearBank = Math.min(1, Math.max(0, (-17.5 - z) / 22));
+
   if (biome.ground === 'sand') {
-    const crest = Math.sin(z * .28 + x * .15);
-    return verge * (0.21 + Math.max(0, crest) * .36) + .023 * Math.sin(z * 6.2 + x * 3.0);
+    const crest = Math.sin(z * 0.28 + x * 0.15);
+    const canyon = (bank ** 1.4) * (1.75 + 0.85 * Math.sin(z * 0.16 + x * 0.12))
+      + (rearBank ** 1.35) * (2.4 + 0.9 * Math.cos(x * 0.14 - z * 0.09));
+    return verge * (0.21 + Math.max(0, crest) * 0.36)
+      + canyon
+      + 0.023 * Math.sin(z * 6.2 + x * 3.0);
   }
+
   if (biome.ground === 'snow') {
-    return verge * (.08 + .11 * Math.sin(z * .48 + x * .63)) + .022 * Math.cos(x * 3.1 - z * 2.4);
+    const ridge = (bank ** 1.45) * (1.35 + 0.65 * Math.sin(z * 0.18 + x * 0.21))
+      + (rearBank ** 1.4) * (1.8 + 0.7 * Math.cos(x * 0.17 - z * 0.13));
+    return verge * (0.08 + 0.11 * Math.sin(z * 0.48 + x * 0.63))
+      + ridge
+      + 0.022 * Math.cos(x * 3.1 - z * 2.4);
   }
+
   const rutCenter = 1.35 + Math.sin(z * 0.31) * 0.17;
   const rut = Math.exp(-Math.pow((Math.abs(x) - rutCenter) * 3.0, 2)) * 0.06;
   let y = 0.022 * Math.sin(x * 6.3 + z * 2.5) * Math.cos(z * 3.2)
     + 0.02 * Math.sin(z * 1.4 - x * 3.6) - rut;
   y += verge * (0.075 + 0.095 * Math.sin(x * 0.52 + z * 0.21));
+  y += (bank ** 1.45) * (1.45 + 0.72 * Math.sin(z * 0.19 + x * 0.24));
+  y += (rearBank ** 1.4) * (1.85 + 0.65 * Math.cos(x * 0.16 - z * 0.12));
+
   for (const [cx, cz, sx, sz] of poolLayouts) {
     const q = ((x - cx) / sx) ** 2 + ((z - cz) / sz) ** 2;
     y -= 0.13 * Math.exp(-q * 1.25);
@@ -63,203 +80,515 @@ export function beam(parent, material, geometry, a, b, shadow = true) {
 
 function field(parent, textures, biome, heightAt) {
   const wide = biome.ground === 'sand';
-  const geometry = wide ? new PlaneGeometry(112, 105, 175, 173) : new PlaneGeometry(68, 82, 174, 186);
+  const geometry = wide ? new PlaneGeometry(116, 110, 180, 178) : new PlaneGeometry(74, 86, 180, 192);
   geometry.rotateX(-Math.PI / 2);
-  geometry.translate(0, 0, wide ? -37 : -30);
+  geometry.translate(0, 0, wide ? -38 : -32);
+
   const position = geometry.attributes.position;
   const uv = geometry.attributes.uv;
-  const colors = new Float32Array(position.count * 3);
-  const mud = new Color(biome.path);
-  const grassDirt = new Color(biome.verge);
-  const dark = new Color(biome.trough);
-  const color = new Color();
+  const surface = new Float32Array(position.count * 2);
+  const terrainCfg = biome.terrain;
+
   for (let i = 0; i < position.count; i++) {
     const x = position.getX(i);
     const z = position.getZ(i);
     const y = heightAt(x, z);
     position.setY(i, y);
-    uv.setXY(i, x / biome.repeat, z / -biome.repeat);
-    const verge = Math.min(1, Math.max(0, (Math.abs(x) - 2.1) / 3.2 + 0.11 * Math.sin(z * 0.9)));
-    color.copy(mud).lerp(grassDirt, verge * 0.8).lerp(dark, Math.min(0.54, Math.max(0, -y * 4.5)));
-    colors.set(color.toArray(), i * 3);
+    uv.setXY(i, x / terrainCfg.pathRepeat, z / -terrainCfg.pathRepeat);
+
+    const verge = Math.min(1, Math.max(0, (Math.abs(x) - 2.05) / 2.9 + 0.12 * Math.sin(z * 0.9)));
+    const trough = Math.min(0.65, Math.max(0, -y * 4.5));
+    surface[i * 2] = verge;
+    surface[i * 2 + 1] = trough;
   }
-  geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
+
+  geometry.setAttribute('aSurface', new Float32BufferAttribute(surface, 2));
   geometry.computeVertexNormals();
-  piece(parent, geometry, new MeshStandardMaterial({
-    map: textures.groundColor, normalMap: textures.groundNormal, roughnessMap: textures.groundRough,
-    normalScale: new Vector2(.65, .65), roughness: biome.roughness, vertexColors: true,
-  }), 0, 0, 0, false);
+
+  const material = new MeshStandardMaterial({
+    map: textures.pathColor,
+    normalMap: textures.pathNormal,
+    roughnessMap: textures.pathRough,
+    normalScale: new Vector2(0.85, 0.85),
+    roughness: terrainCfg.roughness,
+  });
+
+  material.onBeforeCompile = shader => {
+    shader.uniforms.uGrassMap = { value: textures.grassColor };
+    shader.uniforms.uGrassNormal = { value: textures.grassNormal };
+    shader.uniforms.uGrassRough = { value: textures.grassRough };
+    shader.uniforms.uRockMap = { value: textures.rockColor };
+    shader.uniforms.uRockNormal = { value: textures.rockNormal };
+    shader.uniforms.uRockRough = { value: textures.rockRough };
+    shader.uniforms.uPathTint = { value: new Color(terrainCfg.pathTint) };
+    shader.uniforms.uGrassTint = { value: new Color(terrainCfg.grassTint) };
+    shader.uniforms.uRockTint = { value: new Color(terrainCfg.rockTint) };
+    shader.uniforms.uTroughTint = { value: new Color(terrainCfg.troughTint) };
+    shader.uniforms.uPathRepeat = { value: terrainCfg.pathRepeat };
+    shader.uniforms.uGrassRepeat = { value: terrainCfg.grassRepeat };
+    shader.uniforms.uRockRepeat = { value: terrainCfg.rockRepeat };
+    shader.uniforms.uRockSlopeStart = { value: terrainCfg.rockSlopeStart };
+    shader.uniforms.uRockSlopeEnd = { value: terrainCfg.rockSlopeEnd };
+    shader.uniforms.uGrassStrength = { value: terrainCfg.grassStrength };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec2 aSurface;
+        varying vec2 vSurface;
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vSurface = aSurface;
+        vec4 terrainWp = modelMatrix * vec4( transformed, 1.0 );
+        vTerrainWorldPos = terrainWp.xyz;
+        vTerrainWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform sampler2D uGrassMap;
+        uniform sampler2D uGrassNormal;
+        uniform sampler2D uGrassRough;
+        uniform sampler2D uRockMap;
+        uniform sampler2D uRockNormal;
+        uniform sampler2D uRockRough;
+        uniform vec3 uPathTint;
+        uniform vec3 uGrassTint;
+        uniform vec3 uRockTint;
+        uniform vec3 uTroughTint;
+        uniform float uPathRepeat;
+        uniform float uGrassRepeat;
+        uniform float uRockRepeat;
+        uniform float uRockSlopeStart;
+        uniform float uRockSlopeEnd;
+        uniform float uGrassStrength;
+        varying vec2 vSurface;
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;
+
+        float terrainHash( vec2 p ) {
+          return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 );
+        }
+        float terrainNoise( vec2 p ) {
+          vec2 i = floor( p );
+          vec2 f = fract( p );
+          f = f * f * ( 3.0 - 2.0 * f );
+          return mix(
+            mix( terrainHash( i ), terrainHash( i + vec2( 1.0, 0.0 ) ), f.x ),
+            mix( terrainHash( i + vec2( 0.0, 1.0 ) ), terrainHash( i + vec2( 1.0, 1.0 ) ), f.x ),
+            f.y
+          );
+        }`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `vec2 pathUv = vec2( vTerrainWorldPos.x / uPathRepeat, vTerrainWorldPos.z / -uPathRepeat );
+        vec2 grassUv = vec2( vTerrainWorldPos.x / uGrassRepeat, vTerrainWorldPos.z / -uGrassRepeat );
+        vec2 rockUv = vec2( vTerrainWorldPos.x / uRockRepeat, vTerrainWorldPos.z / -uRockRepeat );
+
+        float blendNoise = terrainNoise( vTerrainWorldPos.xz * 0.55 ) * 0.24
+          + terrainNoise( vTerrainWorldPos.xz * 1.75 ) * 0.11 - 0.175;
+        float grassWeight = clamp( ( vSurface.x + blendNoise * 0.75 ) * uGrassStrength, 0.0, 1.0 );
+        float slope = 1.0 - clamp( normalize( vTerrainWorldNormal ).y, 0.0, 1.0 );
+        float rockWeight = smoothstep( uRockSlopeStart, uRockSlopeEnd, slope + blendNoise * 0.35 );
+
+        vec3 pathCol = texture2D( map, pathUv ).rgb * uPathTint;
+        pathCol = mix( pathCol, pathCol * uTroughTint, clamp( vSurface.y, 0.0, 0.65 ) );
+        vec3 grassCol = texture2D( uGrassMap, grassUv ).rgb * uGrassTint;
+        vec3 rockCol = texture2D( uRockMap, rockUv ).rgb * uRockTint;
+
+        diffuseColor.rgb *= mix( mix( pathCol, grassCol, grassWeight ), rockCol, rockWeight );`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `float rPath = texture2D( roughnessMap, pathUv ).g;
+        float rGrass = texture2D( uGrassRough, grassUv ).g;
+        float rRock = texture2D( uRockRough, rockUv ).g;
+        float roughnessFactor = roughness * mix( mix( rPath, rGrass, grassWeight ), rRock, rockWeight );`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `vec3 nPath = texture2D( normalMap, pathUv ).xyz * 2.0 - 1.0;
+        vec3 nGrass = texture2D( uGrassNormal, grassUv ).xyz * 2.0 - 1.0;
+        vec3 nRock = texture2D( uRockNormal, rockUv ).xyz * 2.0 - 1.0;
+        vec3 mapN = normalize( mix( mix( nPath, nGrass, grassWeight ), nRock, rockWeight ) );
+        mapN.xy *= normalScale;
+        normal = normalize( tbn * mapN );`,
+      );
+  };
+  material.customProgramCacheKey = () => 'terrain-slope-pbr-v1';
+
+  piece(parent, geometry, material, 0, 0, 0, false);
 }
 
 const waterVertex = `
+  attribute float aEdge;
   varying vec3 point;
+  varying float vEdge;
   void main() {
+    vEdge = aEdge;
     point = (modelMatrix * vec4(position, 1.0)).xyz;
     gl_Position = projectionMatrix * viewMatrix * vec4(point, 1.0);
   }
 `;
+
 const waterFragment = `
   uniform float time;
   uniform float rain;
+  uniform vec3 uSkyHorizon;
+  uniform vec3 uSkyZenith;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
   varying vec3 point;
+  varying float vEdge;
   float hash(vec2 p) { return fract(sin(dot(p, vec2(112.14, 241.3))) * 43758.54); }
   void main() {
     vec3 view = normalize(cameraPosition - point);
-    float r = sin(point.x * 25.0 + point.z * 16.0 - time * 2.2)
-      + 0.55 * sin(point.x * -11.0 + point.z * 34.0 + time * 1.1);
-    float fresnel = pow(1.0 - max(0.0, view.y), 2.35);
-    vec3 mud = vec3(0.055, 0.038, 0.023);
-    float cloud = 0.5 + 0.5 * sin(point.z * .69 - point.x * 1.3) * cos(point.z * .31 + point.x);
-    vec3 sky = mix(vec3(.14, .17, .16), vec3(.29, .32, .29), cloud);
-    vec3 shade = mix(mud, sky, fresnel * 0.88) + r * (0.004 + fresnel * 0.007);
+    float r = sin(point.x * 22.0 + point.z * 14.0 - time * 2.0)
+      + 0.55 * sin(point.x * -11.0 + point.z * 28.0 + time * 1.1);
+    vec3 n = normalize(vec3(r * 0.009, 1.0, r * -0.008));
+    float fresnel = pow(1.0 - max(0.0, dot(view, n)), 3.0);
+    vec3 mud = vec3(0.018, 0.012, 0.008);
+    float cloud = 0.5 + 0.5 * sin(point.z * 0.69 - point.x * 1.3) * cos(point.z * 0.31 + point.x);
+    vec3 sky = mix(uSkyZenith * 0.34, uSkyHorizon * 0.42, 0.28 + 0.45 * cloud);
+    vec3 halfVec = normalize(uSunDir + view);
+    float spec = pow(max(0.0, dot(n, halfVec)), 140.0) * (1.0 - rain * 0.72);
+    vec3 shade = mix(mud, sky, fresnel * 0.78) + uSunColor * spec * 0.45 + r * (0.0007 + fresnel * 0.0012);
     if (rain > 0.5) {
       vec2 scaled = point.xz * 6.6;
       vec2 cell = floor(scaled);
-      vec2 center = vec2(.24 + hash(cell) * .52, .24 + hash(cell.yx + 9.0) * .52);
+      vec2 center = vec2(0.24 + hash(cell) * 0.52, 0.24 + hash(cell.yx + 9.0) * 0.52);
       float age = fract(time * 1.8 + hash(cell + 7.2));
       float dist = length(fract(scaled) - center);
-      float ring = (1.0 - smoothstep(.014,.070,abs(dist - age * .48))) * (1.0 - age);
-      shade += ring * .085;
+      float ring = (1.0 - smoothstep(0.014, 0.070, abs(dist - age * 0.48))) * (1.0 - age);
+      shade += ring * 0.06;
     }
-    gl_FragColor = vec4(shade, 1.0);
-    #include <colorspace_fragment>
+    float alpha = smoothstep(0.02, 0.28, vEdge);
+    gl_FragColor = vec4(shade, alpha);
   }
 `;
 
-function pools(parent, rainy) {
+function pools(parent, biome, sunDir) {
+  const water = biome.water ?? { skyHorizon: '#d6a978', skyZenith: '#4e6070', sunColor: '#ffcb86' };
+  const rainy = biome.weather === 'rain';
   const material = new ShaderMaterial({
-    uniforms: { time: { value: 0 }, rain: { value: Number(rainy) } }, vertexShader: waterVertex, fragmentShader: waterFragment,
+    uniforms: {
+      time: { value: 0 },
+      rain: { value: Number(rainy) },
+      uSkyHorizon: { value: new Color(water.skyHorizon) },
+      uSkyZenith: { value: new Color(water.skyZenith) },
+      uSunDir: { value: sunDir.clone() },
+      uSunColor: { value: new Color(water.sunColor) },
+    },
+    vertexShader: waterVertex,
+    fragmentShader: waterFragment,
     side: DoubleSide,
+    transparent: true,
+    depthWrite: false,
   });
   for (const [x, z, sx, sz] of poolLayouts) {
     const vertices = [];
+    const edges = [];
     const divisions = 42;
     for (let i = 0; i < divisions; i++) {
       vertices.push(0, 0, 0);
+      edges.push(1.0);
       for (const phase of [i, i + 1]) {
         const theta = phase * Math.PI * 2 / divisions;
         const edge = 1 + Math.sin(theta * 5 + x) * 0.12 + Math.cos(theta * 9) * 0.045;
         vertices.push(Math.cos(theta) * sx * edge, 0, Math.sin(theta) * sz * edge);
+        edges.push(0.0);
       }
     }
-    const geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute(vertices, 3));
+    const geometry = new BufferGeometry()
+      .setAttribute('position', new Float32BufferAttribute(vertices, 3))
+      .setAttribute('aEdge', new Float32BufferAttribute(edges, 1));
     piece(parent, geometry, material, x, -0.064, z, false);
   }
   return material.uniforms.time;
 }
 
-function vegetation(parent, random, biome, heightAt) {
-  const blade = new BufferGeometry();
-  blade.setAttribute('position', new Float32BufferAttribute([
-    -0.029, 0, 0, 0.026, 0, 0, -0.014, 0.17, 0.02,
-    0.026, 0, 0, 0.019, 0.17, 0.025, -0.014, 0.17, 0.02,
-    -0.014, 0.17, 0.02, 0.019, 0.17, 0.025, 0.039, 0.34, 0.055,
-  ], 3));
-  blade.setAttribute('color', new Float32BufferAttribute([
-    .46,.39,.22, .46,.39,.22, .77,.74,.43,
-    .46,.39,.22, .77,.74,.43, .77,.74,.43,
-    .77,.74,.43, .77,.74,.43, 1,.94,.64,
-  ], 3));
-  blade.computeVertexNormals();
-  const tuftCount = biome.ground === 'snow' ? 155 : biome.ground === 'sand' ? 240 : 475;
-  const grass = new InstancedMesh(blade, new MeshStandardMaterial({
-    roughness: 0.98, side: DoubleSide, vertexColors: true,
-  }), tuftCount * 9);
+function buildGrassTuftGeometry() {
+  const positions = [];
+  const colors = [];
+  const bladeCount = 5;
+
+  for (let b = 0; b < bladeCount; b++) {
+    const angle = (b / bladeCount) * Math.PI * 2 + (b % 2) * 0.35;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const ox = cos * 0.045;
+    const oz = sin * 0.045;
+    const lean = 0.075 + (b % 3) * 0.028;
+    const h = 0.28 + (b % 3) * 0.055;
+    const w0 = 0.024;
+    const w1 = 0.015;
+
+    const px = -sin;
+    const pz = cos;
+
+    const x0L = ox - px * w0;
+    const z0L = oz - pz * w0;
+    const x0R = ox + px * w0;
+    const z0R = oz + pz * w0;
+
+    const midX = ox + cos * lean * 0.42;
+    const midZ = oz + sin * lean * 0.42;
+    const x1L = midX - px * w1;
+    const z1L = midZ - pz * w1;
+    const x1R = midX + px * w1;
+    const z1R = midZ + pz * w1;
+
+    const tipX = ox + cos * lean;
+    const tipZ = oz + sin * lean;
+
+    // Lower quad (2 triangles) + upper tip triangle
+    positions.push(
+      x0L, 0, z0L, x0R, 0, z0R, x1L, h * 0.55, z1L,
+      x0R, 0, z0R, x1R, h * 0.55, z1R, x1L, h * 0.55, z1L,
+      x1L, h * 0.55, z1L, x1R, h * 0.55, z1R, tipX, h, tipZ,
+    );
+
+    colors.push(
+      0.34, 0.30, 0.18, 0.34, 0.30, 0.18, 0.72, 0.68, 0.42,
+      0.34, 0.30, 0.18, 0.72, 0.68, 0.42, 0.72, 0.68, 0.42,
+      0.72, 0.68, 0.42, 0.72, 0.68, 0.42, 1.0, 0.94, 0.68,
+    );
+  }
+
+  const tuft = new BufferGeometry();
+  tuft.setAttribute('position', new Float32BufferAttribute(positions, 3));
+  tuft.setAttribute('color', new Float32BufferAttribute(colors, 3));
+  tuft.computeVertexNormals();
+  return tuft;
+}
+
+function vegetation(parent, random, textures, biome, heightAt) {
+  const tuftGeometry = buildGrassTuftGeometry();
+  const windTime = { value: 0 };
+  const grassMaterial = new MeshStandardMaterial({
+    roughness: 0.92,
+    side: DoubleSide,
+    vertexColors: true,
+  });
+
+  grassMaterial.onBeforeCompile = shader => {
+    shader.uniforms.uTime = windTime;
+    shader.uniforms.uWindStrength = { value: biome.grass.windStrength };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        uniform float uWindStrength;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec2 grassWorldXZ = instanceMatrix[3].xz;
+          float grassBend = pow( clamp( position.y / 0.36, 0.0, 1.0 ), 1.5 );
+          float grassPhase = grassWorldXZ.x * 0.72 + grassWorldXZ.y * 0.58;
+          float grassSway = sin( uTime * 1.65 + grassPhase ) + 0.42 * sin( uTime * 3.1 + grassPhase * 1.9 );
+          transformed.x += grassBend * uWindStrength * grassSway;
+          transformed.z += grassBend * uWindStrength * 0.55 * cos( uTime * 1.35 + grassPhase * 1.3 );
+        #endif`,
+      );
+  };
+  grassMaterial.customProgramCacheKey = () => 'sway-grass-v1';
+
+  const tuftCount = biome.grass.tufts;
+  const grass = new InstancedMesh(tuftGeometry, grassMaterial, tuftCount);
   const dummy = new Object3D();
-  const tint = biome.ground === 'sand' ? ['#9e7349','#b89b63','#938554']
-    : biome.ground === 'snow' ? ['#89877a','#827a61','#6c756c']
-    : ['#808148', '#807247', '#686e41', '#8c8951', '#726440'];
-  const colors = tint.map(c => new Color(c));
-  let instance = 0;
+  const colors = biome.grass.colors.map(c => new Color(c));
+  const tint = new Color();
+
   for (let i = 0; i < tuftCount; i++) {
     const side = i % 2 ? 1 : -1;
-    const x = side * (2.2 + Math.pow(random(), 1.75) * 14);
-    const z = 4 - random() * 42;
-    for (let b = 0; b < 9; b++) {
-      const px = x + (random() - 0.5) * 0.36;
-      const pz = z + (random() - 0.5) * 0.34;
-      dummy.position.set(px, heightAt(px, pz), pz);
-      dummy.rotation.set(0.1, random() * Math.PI * 2, (random() - 0.5) * .5);
-      dummy.scale.set(.72 + random() * 1.15, .55 + random() * .92, 1);
-      dummy.updateMatrix();
-      grass.setMatrixAt(instance, dummy.matrix);
-      grass.setColorAt(instance++, colors[Math.floor(random() * colors.length)]);
-    }
+    const x = side * (2.15 + Math.pow(random(), 1.65) * 14.5);
+    const z = 4 - random() * 44;
+    dummy.position.set(x, heightAt(x, z) - 0.015, z);
+    dummy.rotation.set((random() - 0.5) * 0.14, random() * Math.PI * 2, (random() - 0.5) * 0.18);
+    const scaleXZ = 0.8 + random() * 0.95;
+    const scaleY = 0.68 + random() * 0.95;
+    dummy.scale.set(scaleXZ, scaleY, scaleXZ);
+    dummy.updateMatrix();
+    grass.setMatrixAt(i, dummy.matrix);
+    tint.copy(colors[Math.floor(random() * colors.length)]).multiplyScalar(0.85 + random() * 0.3);
+    grass.setColorAt(i, tint);
   }
   grass.receiveShadow = true;
   parent.add(grass);
 
-  const stone = new InstancedMesh(new DodecahedronGeometry(1, 0), new MeshStandardMaterial({
-    color: biome.ground === 'sand' ? '#c09575' : '#9b9a87', roughness: 0.84, flatShading: true,
-  }), 140);
+  const stoneMat = new MeshStandardMaterial({
+    color: biome.ground === 'sand' ? '#cc9e7c' : '#aaa99e',
+    map: textures.rockColor,
+    normalMap: textures.rockNormal,
+    roughnessMap: textures.rockRough,
+    normalScale: new Vector2(0.85, 0.85),
+    roughness: biome.weather === 'rain' ? 0.55 : 0.88,
+  });
+  const stone = new InstancedMesh(new DodecahedronGeometry(1, 1), stoneMat, 140);
   for (let i = 0; i < stone.count; i++) {
-    const x = (i % 2 ? 1 : -1) * (1.9 + random() * 9);
-    const z = 2 - random() * 31;
-    const scale = 0.035 + random() ** 2 * 0.23;
-    dummy.position.set(x, heightAt(x, z), z);
+    const x = (i % 2 ? 1 : -1) * (1.95 + random() * 10);
+    const z = 2 - random() * 32;
+    const scale = 0.045 + random() ** 2 * 0.28;
+    dummy.position.set(x, heightAt(x, z) + scale * 0.12, z);
     dummy.rotation.set(random() * 3, random() * 6, random() * 4);
-    dummy.scale.set(scale * 1.3, scale * 0.54, scale);
+    dummy.scale.set(scale * 1.35, scale * 0.58, scale);
     dummy.updateMatrix();
     stone.setMatrixAt(i, dummy.matrix);
-    stone.setColorAt(i, new Color().setScalar(0.56 + random() * 0.42));
+    stone.setColorAt(i, new Color().setScalar(0.62 + random() * 0.36));
   }
+  stone.castShadow = true;
   stone.receiveShadow = true;
   parent.add(stone);
+
+  return windTime;
 }
 
-function treeLine(parent, random, map, biome, heightAt) {
+function buildCrossedCardGeometry() {
+  // Two crossed vertical quads (0° and 90° around Y) in a single BufferGeometry
+  const positions = new Float32Array([
+    -0.5, -0.5, 0,  0.5, -0.5, 0,  0.5,  0.5, 0, -0.5,  0.5, 0,
+     0, -0.5,  0.5, 0, -0.5, -0.5, 0,  0.5, -0.5, 0,  0.5,  0.5,
+  ]);
+  const normals = new Float32Array([
+    0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+    1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0,
+  ]);
+  const uvs = new Float32Array([
+    0, 0, 1, 0, 1, 1, 0, 1,
+    0, 0, 1, 0, 1, 1, 0, 1,
+  ]);
+  const indices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function treeLine(parent, random, textures, biome, heightAt) {
   const count = biome.treeDensity;
-  const trees = new InstancedMesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({
-    map, alphaTest: .39, side: DoubleSide, toneMapped: false,
-  }), count);
+  const trunkGeo = new CylinderGeometry(0.065, 0.22, 1, 7);
+  trunkGeo.translate(0, 0.5, 0);
+  const trunkMat = new MeshStandardMaterial({
+    color: biome.weather === 'rain' ? '#95897a' : '#c2b3a0',
+    map: textures.barkColor,
+    normalMap: textures.barkNormal,
+    roughnessMap: textures.barkRough,
+    normalScale: new Vector2(0.9, 0.9),
+    roughness: biome.weather === 'rain' ? 0.65 : 0.92,
+  });
+  const trunks = new InstancedMesh(trunkGeo, trunkMat, count);
+  trunks.castShadow = true;
+  trunks.receiveShadow = true;
+
+  const foliageGeo = buildCrossedCardGeometry();
+  const foliageMat = new MeshStandardMaterial({
+    map: textures.fir,
+    alphaTest: 0.42,
+    side: DoubleSide,
+    roughness: 0.90,
+    metalness: 0.0,
+  });
+  const foliage = new InstancedMesh(foliageGeo, foliageMat, count);
+  foliage.castShadow = true;
+  foliage.receiveShadow = true;
+  foliage.customDepthMaterial = new MeshDepthMaterial({
+    depthPacking: RGBADepthPacking,
+    map: textures.fir,
+    alphaTest: 0.42,
+  });
+
   const dummy = new Object3D();
   const tint = new Color();
   for (let i = 0; i < count; i++) {
     const side = i % 2 ? 1 : -1;
-    const z = 3 - random() * 80;
-    const x = side * ((biome.weather === 'rain' ? 4.35 : 6.2) + random() * 28) * (z > -6 ? 1.21 : 1);
-    const height = 3.1 + random() ** .9 * 6.8;
-    dummy.position.set(x, heightAt(x, z) + height * .5 - .12, z);
-    dummy.rotation.set(0, Math.atan2(eye.x - x, eye.z - z), (random() - .5) * .12);
-    dummy.scale.set(height * (.51 + random() * .23), height, 1);
+    const z = 3 - random() * 82;
+    const x = side * ((biome.weather === 'rain' ? 4.4 : 6.1) + random() * 28) * (z > -6 ? 1.22 : 1);
+    const height = 3.2 + random() ** 0.9 * 7.0;
+    const width = height * (0.52 + random() * 0.22);
+    const floor = heightAt(x, z);
+    const tilt = (random() - 0.5) * 0.10;
+    const yaw = Math.atan2(eye.x - x, eye.z - z) + (random() - 0.5) * 0.45;
+
+    dummy.position.set(x, floor - 0.08, z);
+    dummy.rotation.set(0, yaw, tilt);
+    const trunkR = Math.max(0.55, width * 0.24);
+    dummy.scale.set(trunkR, height * 0.52, trunkR);
     dummy.updateMatrix();
-    trees.setMatrixAt(i, dummy.matrix);
-    const light = biome.weather === 'rain' ? .51 : biome.weather === 'snow' ? .86 : .66;
-    tint.setRGB(light + random() * .15, light + random() * .17, light + random() * .13);
-    trees.setColorAt(i, tint);
+    trunks.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(x, floor + height * 0.5 - 0.12, z);
+    dummy.scale.set(width, height, width);
+    dummy.updateMatrix();
+    foliage.setMatrixAt(i, dummy.matrix);
+
+    const light = biome.weather === 'rain' ? 0.62 : biome.weather === 'snow' ? 0.92 : 0.84;
+    tint.setRGB(light + random() * 0.14, light + random() * 0.14, light + random() * 0.10);
+    foliage.setColorAt(i, tint);
+    trunks.setColorAt(i, new Color().setScalar(0.80 + random() * 0.24));
   }
-  parent.add(trees);
+  parent.add(trunks, foliage);
+
+  // Add a few fallen bark-textured logs along the range perimeter
+  const logGeo = new CylinderGeometry(0.13, 0.17, 2.7, 9);
+  for (const [lx, lz, yaw] of [[-4.7, -6.2, 1.38], [5.1, -9.8, 1.72], [-5.4, -15.4, 1.25]]) {
+    const log = piece(parent, logGeo, trunkMat, lx, heightAt(lx, lz) + 0.11, lz, true);
+    log.rotation.set(Math.PI / 2, yaw, 0.04);
+  }
 }
 
-function rockyRidge(scene, biome, random) {
+function rockyRidge(scene, textures, biome, random) {
   const winter = biome.ground === 'snow';
+  const desert = biome.ground === 'sand';
   const ringCount = 9;
   const segmentCount = 28;
   const positions = [];
   const colors = [];
+  const uvs = [];
   const indices = [];
   const landscape = winter
-    ? [[-30,-52,24,13],[-13,-73,24,17],[15,-74,24,21],[38,-55,25,19],[-43,-34,15,8],[50,-36,18,11]]
-    : [[-22,-26,7.8,8],[-34,-41,13,12],[-10,-63,12,10],[7,-72,16,13],[31,-49,12,14],[43,-30,12,9],[15,-42,7,9],[28,-56,10,8]];
-  const lower = new Color(winter ? '#8191a0' : '#aa6948');
-  const upper = new Color(winter ? '#e5edf5' : '#cc8862');
+    ? [[-30, -52, 24, 13], [-13, -73, 24, 17], [15, -74, 24, 21], [38, -55, 25, 19], [-43, -34, 15, 8], [50, -36, 18, 11]]
+    : desert
+      ? [[-22, -26, 7.8, 8], [-34, -41, 13, 12], [-10, -63, 12, 10], [7, -72, 16, 13], [31, -49, 12, 14], [43, -30, 12, 9], [15, -42, 7, 9], [28, -56, 10, 8]]
+      : [[-34, -62, 24, 12], [-12, -78, 28, 15], [18, -76, 26, 16], [42, -58, 24, 13]];
+
+  const lower = new Color(winter ? '#8191a0' : desert ? '#aa6948' : '#7a756b');
+  const upper = new Color(winter ? '#e5edf5' : desert ? '#cc8862' : '#968f82');
   const tint = new Color();
+
   for (const [x, z, width, height] of landscape) {
     const start = positions.length / 3;
     const phase = random() * 6;
     for (let row = 0; row < ringCount; row++) {
       const level = row / (ringCount - 1);
-      const taper = winter ? (1 - level) ** .89 : 1 - level * .48 - .23 * (1 - Math.exp(-level * 22));
+      const taper = winter ? (1 - level) ** 0.89 : 1 - level * 0.48 - 0.23 * (1 - Math.exp(-level * 22));
       for (let column = 0; column <= segmentCount; column++) {
         const theta = column * 2 * Math.PI / segmentCount;
-        const notch = .83 + .14 * Math.sin(theta * 4 + phase) + .07 * Math.cos(theta * 9 - level);
-        const band = winter ? .035 : .065;
-        const r = width * Math.max(.025, taper * notch + band * Math.sin(row * 2 + theta * 2));
-        const y = height * level * (.92 + .11 * Math.sin(theta * 2 + phase)) - .40;
-        positions.push(x + r * Math.cos(theta), y, z + r * .77 * Math.sin(theta));
-        tint.copy(lower).lerp(upper, winter ? Math.max(0, Math.min(1, (level - .29) * 2.7 + .24 * Math.sin(theta * 7)))
-          : .23 + level * .33 + .16 * Math.sin(row * 4));
-        tint.multiplyScalar(.90 + .16 * random());
+        const notch = 0.83 + 0.14 * Math.sin(theta * 4 + phase) + 0.07 * Math.cos(theta * 9 - level);
+        const band = winter ? 0.035 : 0.065;
+        const r = width * Math.max(0.025, taper * notch + band * Math.sin(row * 2 + theta * 2));
+        const y = height * level * (0.92 + 0.11 * Math.sin(theta * 2 + phase)) - 0.40;
+        positions.push(x + r * Math.cos(theta), y, z + r * 0.77 * Math.sin(theta));
+        uvs.push((column / segmentCount) * 4.0, level * 2.5);
+        tint.copy(lower).lerp(
+          upper,
+          winter
+            ? Math.max(0, Math.min(1, (level - 0.29) * 2.7 + 0.24 * Math.sin(theta * 7)))
+            : 0.23 + level * 0.33 + 0.16 * Math.sin(row * 4),
+        );
+        tint.multiplyScalar(0.90 + 0.16 * random());
         colors.push(tint.r, tint.g, tint.b);
         if (row < ringCount - 1 && column < segmentCount) {
           const at = start + row * (segmentCount + 1) + column;
@@ -269,18 +598,38 @@ function rockyRidge(scene, biome, random) {
       }
     }
     const top = positions.length / 3;
-    positions.push(x, height * .94, z);
-    colors.push(upper.r,upper.g,upper.b);
+    positions.push(x, height * 0.94, z);
+    uvs.push(2.0, 2.5);
+    colors.push(upper.r, upper.g, upper.b);
     for (let column = 0; column < segmentCount; column++) {
       const at = start + (ringCount - 1) * (segmentCount + 1) + column;
       indices.push(at, top, at + 1);
     }
   }
+
   const geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
   geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  piece(scene, geometry, new MeshStandardMaterial({ vertexColors: true, roughness: .97, flatShading: true, side: DoubleSide }), 0, 0, 0, false);
+
+  piece(
+    scene,
+    geometry,
+    new MeshStandardMaterial({
+      map: textures.rockColor,
+      normalMap: textures.rockNormal,
+      roughnessMap: textures.rockRough,
+      normalScale: new Vector2(0.75, 0.75),
+      vertexColors: true,
+      roughness: 0.94,
+      side: DoubleSide,
+    }),
+    0,
+    0,
+    0,
+    false,
+  );
 }
 
 function makeWeather(scene, type, random) {
@@ -290,31 +639,33 @@ function makeWeather(scene, type, random) {
   const coords = new Float32BufferAttribute(new Float32Array(count * (rain ? 6 : 3)), 3);
   geometry.setAttribute('position', coords);
   const particles = Array.from({ length: count }, () => [
-    (random() - .5) * (rain ? 21 : 24), 2.4 - random() * 31, random(),
+    (random() - 0.5) * (rain ? 21 : 24), 2.4 - random() * 31, random(),
   ]);
   let cloud;
   if (rain) {
     cloud = new LineSegments(geometry, new LineBasicMaterial({
-      color:'#a8c5cf', transparent:true, opacity:.48, depthWrite:false,
+      color: '#a8c5cf', transparent: true, opacity: 0.48, depthWrite: false,
     }));
   } else {
     cloud = new Points(geometry, new ShaderMaterial({
-      transparent:true, depthWrite:false, uniforms:{ density:{value:1} },
-      vertexShader:`
+      transparent: true,
+      depthWrite: false,
+      uniforms: { density: { value: 1 } },
+      vertexShader: `
         uniform float density;
         varying float fade;
         void main() {
-          vec4 pos = modelViewMatrix * vec4(position,1.);
+          vec4 pos = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * pos;
-          gl_PointSize = clamp(20. / max(1.0, -pos.z), 1.3, 4.7) * density;
-          fade = 1. - smoothstep(12.,30.,-pos.z);
+          gl_PointSize = clamp(20.0 / max(1.0, -pos.z), 1.3, 4.7) * density;
+          fade = 1.0 - smoothstep(12.0, 30.0, -pos.z);
         }
       `,
-      fragmentShader:`
+      fragmentShader: `
         varying float fade;
         void main() {
-          float a = 1. - smoothstep(.14,.49,length(gl_PointCoord-vec2(.5)));
-          gl_FragColor = vec4(.88,.95,.98,a * fade * .79);
+          float a = 1.0 - smoothstep(0.14, 0.49, length(gl_PointCoord - vec2(0.5)));
+          gl_FragColor = vec4(0.88, 0.95, 0.98, a * fade * 0.79);
         }
       `,
     }));
@@ -327,26 +678,121 @@ function makeWeather(scene, type, random) {
     geometry.setDrawRange(0, visible * stride);
     for (let index = 0; index < visible; index++) {
       const [px, pz, seed] = particles[index];
-      const fraction = seed - t * (rain ? 1.55 + seed * .5 : .13 + seed * .10);
+      const fraction = seed - t * (rain ? 1.55 + seed * 0.5 : 0.13 + seed * 0.10);
       const y = (fraction - Math.floor(fraction)) * 5.7;
-      const x = px + (rain ? y * -.18 : Math.sin(t * .7 + pz) * .38);
+      const x = px + (rain ? y * -0.18 : Math.sin(t * 0.7 + pz) * 0.38);
       coords.setXYZ(index * stride, x, y, pz);
-      if (rain) coords.setXYZ(index * stride + 1, x + .043, y - .24 - seed * .08, pz + .025);
+      if (rain) coords.setXYZ(index * stride + 1, x + 0.043, y - 0.24 - seed * 0.08, pz + 0.025);
     }
     coords.needsUpdate = true;
   };
 }
 
-export function buildTerrain(scene, textures, biome, heightAt) {
+function makeDustMotes(scene, biome, sunDir, random) {
+  const cfg = biome.dust;
+  const count = cfg.count;
+  const positions = new Float32Array(count * 3);
+  const seeds = new Float32Array(count * 3);
+
+  for (let i = 0; i < count; i++) {
+    positions[i * 3] = (random() - 0.5) * 18;
+    positions[i * 3 + 1] = 0.25 + random() * 3.8;
+    positions[i * 3 + 2] = 2.0 - random() * 19;
+    seeds[i * 3] = random() * 6.283;
+    seeds[i * 3 + 1] = 0.5 + random() * 0.9;
+    seeds[i * 3 + 2] = 0.6 + random() * 0.8;
+  }
+
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('aSeed', new Float32BufferAttribute(seeds, 3));
+
+  const time = { value: 0 };
+  const densityUniform = { value: 1 };
+  const material = new ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    uniforms: {
+      uTime: time,
+      uSpeed: { value: cfg.speed },
+      uSize: { value: cfg.size },
+      uDensity: densityUniform,
+      uColor: { value: new Color(cfg.color) },
+      uOpacity: { value: cfg.opacity },
+      uSunDir: { value: sunDir.clone() },
+    },
+    vertexShader: `
+      attribute vec3 aSeed;
+      uniform float uTime;
+      uniform float uSpeed;
+      uniform float uSize;
+      uniform float uDensity;
+      uniform vec3 uSunDir;
+      varying float vAlpha;
+      varying float vSunBoost;
+
+      void main() {
+        float t = uTime * uSpeed * aSeed.y + aSeed.x;
+        vec3 p = position;
+        p.x += sin( t * 0.9 + position.z * 0.4 ) * 0.35;
+        p.y += sin( t * 0.65 + position.x * 0.5 ) * 0.22;
+        p.z += cos( t * 0.75 + position.y * 0.8 ) * 0.28;
+
+        vec4 worldPos = modelMatrix * vec4( p, 1.0 );
+        vec3 viewDir = normalize( worldPos.xyz - cameraPosition );
+        vSunBoost = 0.65 + 0.85 * pow( max( 0.0, dot( viewDir, uSunDir ) ), 4.0 );
+
+        vec4 mvPosition = viewMatrix * worldPos;
+        gl_Position = projectionMatrix * mvPosition;
+        gl_PointSize = clamp( ( 19.0 * aSeed.z * uSize ) / max( 1.0, -mvPosition.z ), 1.4, 5.5 );
+
+        float distFade = 1.0 - smoothstep( 10.0, 20.0, -mvPosition.z );
+        float twinkle = 0.6 + 0.4 * sin( uTime * 1.4 * aSeed.z + aSeed.x * 3.0 );
+        vAlpha = distFade * twinkle * uDensity;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying float vAlpha;
+      varying float vSunBoost;
+
+      void main() {
+        float d = length( gl_PointCoord - vec2( 0.5 ) );
+        float glow = 1.0 - smoothstep( 0.08, 0.50, d );
+        glow *= glow;
+        gl_FragColor = vec4( uColor * vSunBoost, glow * uOpacity * vAlpha );
+      }
+    `,
+  });
+
+  const points = new Points(geometry, material);
+  points.frustumCulled = false;
+  scene.add(points);
+
+  return (t, density) => {
+    time.value = t;
+    densityUniform.value = density;
+    geometry.setDrawRange(0, Math.round(count * density));
+  };
+}
+
+export function buildTerrain(scene, textures, biome, heightAt, sunDir = new Vector3(-0.5, 0.2, -0.8).normalize()) {
   const random = seededRandom(61482);
   field(scene, textures, biome, heightAt);
-  vegetation(scene, random, biome, heightAt);
-  if (biome.treeDensity) treeLine(scene, random, textures.fir, biome, heightAt);
-  if (biome.ground !== 'mud') rockyRidge(scene, biome, random);
-  const water = biome.ground === 'mud' ? pools(scene, biome.weather === 'rain') : null;
+  const windTime = vegetation(scene, random, textures, biome, heightAt);
+  if (biome.treeDensity) treeLine(scene, random, textures, biome, heightAt);
+  rockyRidge(scene, textures, biome, random);
+  const water = biome.ground === 'mud' ? pools(scene, biome, sunDir) : null;
   const weather = biome.weather ? makeWeather(scene, biome.weather, random) : null;
+  const dust = makeDustMotes(scene, biome, sunDir, random);
+
   return (now, density) => {
-    if (water) water.value = now / 1000;
-    weather?.(now / 1000, density);
+    const t = now / 1000;
+    windTime.value = t;
+    if (water) water.value = t;
+    weather?.(t, density);
+    dust(t, density);
   };
 }

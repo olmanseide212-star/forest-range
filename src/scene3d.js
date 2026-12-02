@@ -1,14 +1,21 @@
 import {
-  ACESFilmicToneMapping, BackSide, BoxGeometry, BufferGeometry, CanvasTexture,
-  CatmullRomCurve3, CircleGeometry, Color, ConeGeometry, CylinderGeometry, DirectionalLight,
-  Float32BufferAttribute, FogExp2, Group, HemisphereLight, Line,
+  ACESFilmicToneMapping, BoxGeometry, BufferGeometry, CanvasTexture, CatmullRomCurve3,
+  CircleGeometry, Color, ConeGeometry, CylinderGeometry, DirectionalLight,
+  Float32BufferAttribute, FogExp2, Group, HalfFloatType, HemisphereLight, Line,
   LineDashedMaterial, MeshBasicMaterial, MeshStandardMaterial, PCFSoftShadowMap,
-  PerspectiveCamera, RepeatWrapping, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace,
-  TextureLoader, TubeGeometry, Vector2, Vector3, WebGLRenderer,
+  PerspectiveCamera, PMREMGenerator, Scene, SphereGeometry, SRGBColorSpace,
+  TubeGeometry, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { buildTerrain, beam, groundHeight, piece, seededRandom } from './terrain3d.js';
+import { loadBiomeTextures } from './textures3d.js';
 import { createAvatar } from './avatar3d.js';
-import { biomes, biomeKey } from './biomes.js';
+import { biomes, biomeKey, sunDirectionFromAngles } from './biomes.js';
 import { bowHeight, eye, face, shooter } from './physics3d.js';
 
 const radians = Math.PI / 180;
@@ -16,88 +23,87 @@ const stick = new BoxGeometry(1, 1, 1);
 const shaft = new CylinderGeometry(1, 1, 1, 8);
 const up = new Vector3(0, 1, 0);
 
-function textureSet(renderer, biome) {
-  const loader = new TextureLoader();
-  const prefix = import.meta.env.BASE_URL + 'terrain/';
-  function load(filename, isColor = false) {
-    const texture = loader.load(prefix + filename);
-    texture.wrapS = texture.wrapT = RepeatWrapping;
-    texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    if (isColor) texture.colorSpace = SRGBColorSpace;
-    return texture;
-  }
-  const ground = biome.ground;
-  return {
-    groundColor: load(ground + '-color.jpg', true), groundNormal: load(ground + '-normal.jpg'),
-    groundRough: ground === 'mud' && biome.weather !== 'rain' ? load('mud-rough.jpg') : null,
-    woodColor: load('wood-color.jpg', true), woodNormal: load('wood-normal.jpg'),
-    fir: biome.tree ? load(biome.tree, true) : null,
-  };
+const VignetteShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uOffset: { value: 0.34 },
+    uDarkness: { value: 0.38 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uOffset;
+    uniform float uDarkness;
+    varying vec2 vUv;
+    void main() {
+      vec4 texel = texture2D(tDiffuse, vUv);
+      vec2 dist = vUv - vec2(0.5);
+      float len = length(dist * vec2(1.15, 1.0));
+      float vig = smoothstep(uOffset, 0.92, len);
+      texel.rgb *= mix(1.0, 1.0 - uDarkness, vig);
+      gl_FragColor = texel;
+    }
+  `,
+};
+
+function configureSky(sky, biome, sunDir) {
+  const uniforms = sky.material.uniforms;
+  uniforms.turbidity.value = biome.sky.turbidity;
+  uniforms.rayleigh.value = biome.sky.rayleigh;
+  uniforms.mieCoefficient.value = biome.sky.mieCoefficient;
+  uniforms.mieDirectionalG.value = biome.sky.mieDirectionalG;
+  uniforms.sunPosition.value.copy(sunDir).multiplyScalar(400);
 }
 
-function skyAndLight(scene, group, biome, reduced) {
+function skyAndLight(renderer, scene, group, biome, reduced) {
+  const sunDir = sunDirectionFromAngles(biome.sun.elevation, biome.sun.azimuth);
   scene.background = new Color(biome.fog);
   scene.fog = new FogExp2(biome.fog, biome.density);
-  const [horizon, zenith, cloudDark, cloudLight] = biome.sky.map(value => new Color(value));
-  const [sunTint, intensity, source] = biome.sun;
-  const lightDirection = new Vector3(source[0], source[1], source[2] + 13).normalize();
-  piece(group, new SphereGeometry(106, 24, 12), new ShaderMaterial({
-    side: BackSide, depthWrite: false,
-    uniforms: {
-      horizon: { value: horizon }, zenith: { value: zenith },
-      cloudDark: { value: cloudDark }, cloudLight: { value: cloudLight },
-      lightDirection: { value: lightDirection }, cloudCover: { value: biome.clouds },
-      glow: { value: new Color(sunTint).multiplyScalar(intensity * .14) },
-      disc: { value: Number(biome.ground === 'sand') },
-    },
-    vertexShader: `
-      varying vec3 direction;
-      void main() {
-        direction = position;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      varying vec3 direction;
-      uniform vec3 horizon, zenith, cloudDark, cloudLight, lightDirection, glow;
-      uniform float cloudCover, disc;
-      float hash(vec2 p) { return fract(sin(dot(p, vec2(112.1, 247.4))) * 43758.54); }
-      float noise(vec2 p) {
-        vec2 i = floor(p), f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
-          mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-      }
-      void main() {
-        vec3 d = normalize(direction);
-        vec2 uv = d.xz / (max(0.0, d.y) + .27);
-        float cloud = noise(uv * 2.4) * .54 + noise(uv * 5.4) * .28 + noise(uv * 12.0) * .18;
-        vec3 blue = mix(horizon, zenith, smoothstep(0.0,.8,d.y));
-        vec3 gray = mix(cloudDark, cloudLight, smoothstep(.17,.79,cloud));
-        vec3 color = mix(blue, gray, cloudCover * smoothstep(.13,.58,cloud) * smoothstep(-.12,.19,d.y));
-        float angle = max(dot(d,lightDirection),0.);
-        color += glow * (pow(angle,8.) + .7 * pow(angle,75.));
-        color += disc * smoothstep(.9977,.9987,angle) * vec3(.72,.48,.23);
-        gl_FragColor = vec4(color, 1.);
-        #include <colorspace_fragment>
-      }
-    `,
-  }), 0, 0, 0, false);
+
+  const sky = new Sky();
+  sky.scale.setScalar(200);
+  configureSky(sky, biome, sunDir);
+  group.add(sky);
+
+  // Build static environment map once per biome switch for realistic PBR reflections
+  const envScene = new Scene();
+  const envSky = new Sky();
+  envSky.scale.setScalar(200);
+  configureSky(envSky, biome, sunDir);
+  envScene.add(envSky);
+  const pmrem = new PMREMGenerator(renderer);
+  const pmremRT = pmrem.fromScene(envScene, 0.04);
+  scene.environment = pmremRT.texture;
+  scene.environmentIntensity = biome.terrain.envIntensity;
+  pmrem.dispose();
+  envSky.geometry.dispose();
+  envSky.material.dispose();
 
   group.add(new HemisphereLight(...biome.hemi));
-  const sun = new DirectionalLight(sunTint, intensity);
-  sun.position.set(...source);
-  sun.target.position.set(0, 0, -13);
+
+  const sun = new DirectionalLight(biome.sun.color, biome.sun.intensity);
+  sun.target.position.set(0, 0, -10);
+  sun.position.copy(sun.target.position).addScaledVector(sunDir, 28);
   sun.castShadow = true;
-  sun.shadow.mapSize.setScalar(reduced ? 512 : 1024);
+  sun.shadow.mapSize.setScalar(reduced ? 1024 : 2048);
   const shadow = sun.shadow.camera;
-  shadow.left = shadow.bottom = -17;
-  shadow.right = shadow.top = 17;
-  shadow.far = 51;
-  sun.shadow.normalBias = .047;
-  sun.shadow.bias = -.00018;
+  shadow.left = -18;
+  shadow.right = 18;
+  shadow.top = 16;
+  shadow.bottom = -16;
+  shadow.near = 1;
+  shadow.far = 65;
+  sun.shadow.normalBias = 0.035;
+  sun.shadow.bias = -0.00025;
   group.add(sun, sun.target);
-  return sun;
+
+  return { sun, sunDir, pmremRT };
 }
 
 function box(parent, material, size, location) {
@@ -115,23 +121,23 @@ function woodBeam(parent, material, a, b, width, depth = width) {
 
 function addFences(scene, material, biome, heightAt) {
   const random = seededRandom(82);
-  const snow = biome.ground === 'snow' ? new MeshStandardMaterial({ color:'#e3edf2',roughness:.90 }) : null;
+  const snow = biome.ground === 'snow' ? new MeshStandardMaterial({ color: '#e3edf2', roughness: 0.90 }) : null;
   for (const side of [-1, 1]) {
     for (let i = 0; i < 11; i++) {
       const z = 2.7 - i * 3.0;
-      const x = side * (biome.fence + .10 * Math.sin(i * .9));
+      const x = side * (biome.fence + 0.10 * Math.sin(i * 0.9));
       const floor = heightAt(x, z);
-      const height = 1.26 + random() * .20;
-      const post = box(scene, material, [.19, height, .23], [x, floor + height / 2 - .03, z]);
-      post.rotation.z = (random() - .50) * .08;
-      post.rotation.y = .09 * (random() - .50);
-      if (snow) box(scene,snow,[.209,.054,.246],[x, floor + height - .012,z]);
+      const height = 1.26 + random() * 0.20;
+      const post = box(scene, material, [0.19, height, 0.23], [x, floor + height / 2 - 0.03, z]);
+      post.rotation.z = (random() - 0.50) * 0.08;
+      post.rotation.y = 0.09 * (random() - 0.50);
+      if (snow) box(scene, snow, [0.209, 0.054, 0.246], [x, floor + height - 0.012, z]);
       if (i === 10) continue;
-      for (const level of [.52, 1.02]) {
-        const rail = box(scene, material, [.11, .16, 3.13], [x - side * .10, floor + level, z - 1.47]);
-        rail.rotation.x = (random() - .5) * .036;
+      for (const level of [0.52, 1.02]) {
+        const rail = box(scene, material, [0.11, 0.16, 3.13], [x - side * 0.10, floor + level, z - 1.47]);
+        rail.rotation.x = (random() - 0.5) * 0.036;
         if (snow) {
-          const cap = box(scene,snow,[.123,.035,3.13],[rail.position.x,rail.position.y+.091,rail.position.z]);
+          const cap = box(scene, snow, [0.123, 0.035, 3.13], [rail.position.x, rail.position.y + 0.091, rail.position.z]);
           cap.rotation.x = rail.rotation.x;
         }
       }
@@ -141,14 +147,14 @@ function addFences(scene, material, biome, heightAt) {
   const y = heightAt(x, z);
   const crate = new Group();
   crate.position.set(x, y, z);
-  crate.rotation.y = -.16;
-  box(crate, material, [.78, .65, .66], [0, .33, 0]);
-  for (const side of [-1, 1]) box(crate, material, [.086, .70, .035], [side * .31, .34, .35]);
-  box(crate, material, [.82, .08, .71], [0, .68, 0]);
-  if (snow) box(crate,snow,[.82,.035,.71],[0,.735,0]);
+  crate.rotation.y = -0.16;
+  box(crate, material, [0.78, 0.65, 0.66], [0, 0.33, 0]);
+  for (const side of [-1, 1]) box(crate, material, [0.086, 0.70, 0.035], [side * 0.31, 0.34, 0.35]);
+  box(crate, material, [0.82, 0.08, 0.71], [0, 0.68, 0]);
+  if (snow) box(crate, snow, [0.82, 0.035, 0.71], [0, 0.735, 0]);
   scene.add(crate);
-  woodBeam(scene, material, [-2.9,.055,-2.48], [-1.98,.04,-2.43], .09, .16);
-  woodBeam(scene, material, [1.95,.04,-2.43], [2.92,.05,-2.48], .09, .16);
+  woodBeam(scene, material, [-2.9, 0.055, -2.48], [-1.98, 0.04, -2.43], 0.09, 0.16);
+  woodBeam(scene, material, [1.95, 0.04, -2.43], [2.92, 0.05, -2.48], 0.09, 0.16);
 }
 
 function paintedTarget() {
@@ -172,7 +178,7 @@ function paintedTarget() {
   for (let i = 0; i < 32000; i++) {
     const x = random() * canvas.width;
     const y = random() * canvas.height;
-    ctx.fillStyle = random() < .5 ? '#32251918' : '#eee6cb22';
+    ctx.fillStyle = random() < 0.5 ? '#32251918' : '#eee6cb22';
     ctx.fillRect(x, y, 1 + random() * 2, 1);
   }
   const map = new CanvasTexture(canvas);
@@ -182,17 +188,17 @@ function paintedTarget() {
 }
 
 function addTarget(scene, wood) {
-  const [x,y,z] = [face.x,face.y,face.z];
-  const back = new MeshStandardMaterial({ color: '#8d7250', roughness: .98 });
-  const backing = piece(scene, new CylinderGeometry(face.radius + .048, face.radius + .048, .16, 56), back, x, y, z - .086);
+  const [x, y, z] = [face.x, face.y, face.z];
+  const back = new MeshStandardMaterial({ color: '#8d7250', roughness: 0.98 });
+  const backing = piece(scene, new CylinderGeometry(face.radius + 0.048, face.radius + 0.048, 0.16, 56), back, x, y, z - 0.086);
   backing.rotation.x = Math.PI / 2;
   piece(scene, new CircleGeometry(face.radius, 56),
-    new MeshStandardMaterial({ map: paintedTarget(), roughness: .94 }), x, y, z);
+    new MeshStandardMaterial({ map: paintedTarget(), roughness: 0.94 }), x, y, z);
   for (const side of [-1, 1]) {
-    woodBeam(scene, wood, [x + side * .39,1.66,z - .13], [x + side * .74,.03,z - .24], .145);
-    woodBeam(scene, wood, [x + side * .44,1.35,z - .22], [x + side * .68,.02,z - 1.14], .105);
+    woodBeam(scene, wood, [x + side * 0.39, 1.66, z - 0.13], [x + side * 0.74, 0.03, z - 0.24], 0.145);
+    woodBeam(scene, wood, [x + side * 0.44, 1.35, z - 0.22], [x + side * 0.68, 0.02, z - 1.14], 0.105);
   }
-  woodBeam(scene, wood, [x - .67,.68,z - .18], [x + .67,.68,z - .18], .125, .17);
+  woodBeam(scene, wood, [x - 0.67, 0.68, z - 0.18], [x + 0.67, 0.68, z - 0.18], 0.125, 0.17);
 }
 
 function orientTube(object, a, b, width) {
@@ -205,17 +211,17 @@ function orientTube(object, a, b, width) {
 function arrowModel() {
   // The contact point is the tip. The fletching extends back from it along +Z.
   const group = new Group();
-  const dark = new MeshStandardMaterial({ color: '#806245', roughness: .58 });
-  const tip = new MeshStandardMaterial({ color: '#555a56', metalness: .45, roughness: .38 });
-  const vane = new MeshStandardMaterial({ color: '#a88d64', roughness: .94 });
-  const body = piece(group, new CylinderGeometry(.012, .014, .68, 8), dark, 0, 0, .37, false);
+  const dark = new MeshStandardMaterial({ color: '#806245', roughness: 0.58 });
+  const tip = new MeshStandardMaterial({ color: '#555a56', metalness: 0.45, roughness: 0.38 });
+  const vane = new MeshStandardMaterial({ color: '#a88d64', roughness: 0.94 });
+  const body = piece(group, new CylinderGeometry(0.012, 0.014, 0.68, 8), dark, 0, 0, 0.37, false);
   body.rotation.x = Math.PI / 2;
-  const point = piece(group, new ConeGeometry(.022, .086, 8), tip, 0, 0, .043, false);
+  const point = piece(group, new ConeGeometry(0.022, 0.086, 8), tip, 0, 0, 0.043, false);
   point.rotation.x = -Math.PI / 2;
   for (let n = 0; n < 3; n++) {
     const fin = new Group();
     fin.rotation.z = n * 2 * Math.PI / 3;
-    box(fin, vane, [.012, .033, .108], [0,.017,.65]).rotation.x = -.16;
+    box(fin, vane, [0.012, 0.033, 0.108], [0, 0.017, 0.65]).rotation.x = -0.16;
     group.add(fin);
   }
   return group;
@@ -224,51 +230,51 @@ function arrowModel() {
 function equipBow(scene) {
   const bow = new Group();
   scene.add(bow);
-  const hardwood = new MeshStandardMaterial({ color: '#835132', roughness: .47 });
-  const trim = new MeshStandardMaterial({ color: '#c4955e', roughness: .55 });
-  const cord = new MeshStandardMaterial({ color: '#d8c9a7', roughness: .92 });
-  const glove = new MeshStandardMaterial({ color: '#382d23', roughness: .97 });
+  const hardwood = new MeshStandardMaterial({ color: '#835132', roughness: 0.47 });
+  const trim = new MeshStandardMaterial({ color: '#c4955e', roughness: 0.55 });
+  const cord = new MeshStandardMaterial({ color: '#d8c9a7', roughness: 0.92 });
+  const glove = new MeshStandardMaterial({ color: '#382d23', roughness: 0.97 });
   const poseBody = createAvatar(scene);
   const outline = [
-    [-.54,.17], [-.47,.09], [-.33,-.025], [-.14,-.061],
-    [0,-.035], [.14,-.061], [.33,-.025], [.47,.09], [.54,.17],
+    [-0.54, 0.17], [-0.47, 0.09], [-0.33, -0.025], [-0.14, -0.061],
+    [0, -0.035], [0.14, -0.061], [0.33, -0.025], [0.47, 0.09], [0.54, 0.17],
   ];
-  const points = outline.map(([y,z]) => new Vector3(0,y,z));
+  const points = outline.map(([y, z]) => new Vector3(0, y, z));
   const limb = new CatmullRomCurve3(points);
-  const tubes = new TubeGeometry(limb, 34, .027, 7, false);
+  const tubes = new TubeGeometry(limb, 34, 0.027, 7, false);
   piece(bow, tubes, hardwood, 0, 0, 0, false);
-  const inlay = new CatmullRomCurve3(points.map(p => p.clone().add(new Vector3(-.017,0,-.019))));
-  piece(bow, new TubeGeometry(inlay, 32, .010, 5, false), trim, 0, 0, 0, false);
-  piece(bow, new CylinderGeometry(.045,.043,.20,10), glove, 0, 0, -.025, false);
+  const inlay = new CatmullRomCurve3(points.map(p => p.clone().add(new Vector3(-0.017, 0, -0.019))));
+  piece(bow, new TubeGeometry(inlay, 32, 0.010, 5, false), trim, 0, 0, 0, false);
+  piece(bow, new CylinderGeometry(0.045, 0.043, 0.20, 10), glove, 0, 0, -0.025, false);
   for (let i = 0; i < 8; i++) {
-    piece(bow, new CylinderGeometry(.048,.048,.010,10), hardwood, 0, -.083 + .023 * i, -.025, false);
+    piece(bow, new CylinderGeometry(0.048, 0.048, 0.010, 10), hardwood, 0, -0.083 + 0.023 * i, -0.025, false);
   }
-  for (const side of [-1,1]) piece(bow, new SphereGeometry(.033,8,7), trim, 0,side*.533,.161,false);
-  const stringParts = [piece(bow, shaft, cord, 0,0,0,false), piece(bow, shaft, cord, 0,0,0,false)];
+  for (const side of [-1, 1]) piece(bow, new SphereGeometry(0.033, 8, 7), trim, 0, side * 0.533, 0.161, false);
+  const stringParts = [piece(bow, shaft, cord, 0, 0, 0, false), piece(bow, shaft, cord, 0, 0, 0, false)];
   const nocked = arrowModel();
   bow.add(nocked);
   const lowerTip = points[0], upperTip = points.at(-1);
-  const gripAnchor = new Vector3(-.005,-.070,.029);
-  const restHand = new Vector3(.29,.96,-.15);
+  const gripAnchor = new Vector3(-0.005, -0.070, 0.029);
+  const restHand = new Vector3(0.29, 0.96, -0.15);
   const gripPosition = new Vector3();
   const rightHand = restHand.clone();
-  const offset = new Vector3(.048,-.047,.016);
+  const offset = new Vector3(0.048, -0.047, 0.016);
   const stringWorld = new Vector3();
   const drawPoint = new Vector3();
   return (angle, power, loaded, now) => {
-    bow.position.set(shooter.x,bowHeight(angle),shooter.z);
-    bow.rotation.set(angle * radians, -.026, -.055);
-    bow.scale.setScalar(.84);
-    drawPoint.set(0, 0, .17 + (loaded ? .12 + power * .38 : 0));
-    orientTube(stringParts[0], lowerTip, drawPoint, .004);
-    orientTube(stringParts[1], drawPoint, upperTip, .004);
+    bow.position.set(shooter.x, bowHeight(angle), shooter.z);
+    bow.rotation.set(angle * radians, -0.026, -0.055);
+    bow.scale.setScalar(0.84);
+    drawPoint.set(0, 0, 0.17 + (loaded ? 0.12 + power * 0.38 : 0));
+    orientTube(stringParts[0], lowerTip, drawPoint, 0.004);
+    orientTube(stringParts[1], drawPoint, upperTip, 0.004);
     nocked.visible = loaded;
-    nocked.position.set(.01,.002,drawPoint.z - .69);
+    nocked.position.set(0.01, 0.002, drawPoint.z - 0.69);
     bow.updateMatrixWorld();
     gripPosition.copy(gripAnchor).applyMatrix4(bow.matrixWorld);
     if (loaded) {
-      rightHand.lerp(stringWorld.copy(drawPoint).applyMatrix4(bow.matrixWorld).add(offset), .68);
-    } else rightHand.lerp(restHand, .22);
+      rightHand.lerp(stringWorld.copy(drawPoint).applyMatrix4(bow.matrixWorld).add(offset), 0.68);
+    } else rightHand.lerp(restHand, 0.22);
     poseBody(gripPosition, rightHand, now);
   };
 }
@@ -278,24 +284,42 @@ export function createScene3d(canvas, initialBiome) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.02;
+  renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
+
   const scene = new Scene();
-  const camera = new PerspectiveCamera(55, 1, .043, 112);
+  const camera = new PerspectiveCamera(55, 1, 0.043, 260);
   camera.position.set(eye.x, eye.y, eye.z);
   camera.rotation.order = 'YXZ';
-  const targetWood = new MeshStandardMaterial({ color:'#837050',roughness:.93 });
-  addTarget(scene,targetWood);
+
+  const targetWood = new MeshStandardMaterial({ color: '#9c8666', roughness: 0.91 });
+  addTarget(scene, targetWood);
   const updateBow = equipBow(scene);
+
   let biomeId;
   let environment;
   let updateWeather;
   let reduced = false;
   let sun;
-  let width = 0, height = 0;
+  let width = 0;
+  let height = 0;
   let lastShadow = -Infinity;
+
+  let renderTarget = new WebGLRenderTarget(1, 1, {
+    type: HalfFloatType,
+    samples: 4,
+  });
+  let composer = new EffectComposer(renderer, renderTarget);
+  const renderPass = new RenderPass(scene, camera);
+  const bloomPass = new UnrealBloomPass(new Vector2(1, 1), 0.25, 0.45, 0.85);
+  const vignettePass = new ShaderPass(VignetteShader);
+  const outputPass = new OutputPass();
+  composer.addPass(renderPass);
+  composer.addPass(bloomPass);
+  composer.addPass(vignettePass);
+  composer.addPass(outputPass);
 
   function setBiome(key) {
     const next = biomeKey(key);
@@ -311,65 +335,100 @@ export function createScene3d(canvas, initialBiome) {
       });
       geometries.forEach(geometry => geometry.dispose());
       materials.forEach(material => material.dispose());
-      Object.values(environment.textures).forEach(texture => texture?.dispose());
+      environment.textures.dispose();
+      environment.pmremRT?.dispose();
       sun.shadow.dispose();
     }
+
     biomeId = next;
     const biome = biomes[next];
     const group = new Group();
     scene.add(group);
-    const textures = textureSet(renderer, biome);
-    environment = { group, textures };
-    const heightAt = (x,z) => groundHeight(x,z,biome);
-    sun = skyAndLight(scene,group,biome,reduced);
-    updateWeather = buildTerrain(group,textures,biome,heightAt);
+    const textures = loadBiomeTextures(renderer, biome);
+    const { sun: dirSun, sunDir, pmremRT } = skyAndLight(renderer, scene, group, biome, reduced);
+    sun = dirSun;
+    environment = { group, textures, pmremRT };
+
+    renderer.toneMappingExposure = biome.exposure;
+    bloomPass.strength = biome.bloomStrength;
+    bloomPass.threshold = biome.bloomThreshold;
+    vignettePass.uniforms.uDarkness.value = biome.vignette;
+
+    targetWood.map = textures.woodColor;
+    targetWood.normalMap = textures.woodNormal;
+    targetWood.normalScale = new Vector2(0.45, 0.45);
+    targetWood.needsUpdate = true;
+
+    const heightAt = (x, z) => groundHeight(x, z, biome);
+    updateWeather = buildTerrain(group, textures, biome, heightAt, sunDir);
     const wood = new MeshStandardMaterial({
       color: biome.weather === 'rain' ? '#9d8d72' : '#bba386',
-      map:textures.woodColor, normalMap:textures.woodNormal,
-      normalScale:new Vector2(.45,.45), roughness:biome.weather === 'rain' ? .69 : .92,
+      map: textures.woodColor,
+      normalMap: textures.woodNormal,
+      normalScale: new Vector2(0.45, 0.45),
+      roughness: biome.weather === 'rain' ? 0.69 : 0.92,
     });
-    addFences(group,wood,biome,heightAt);
+    addFences(group, wood, biome, heightAt);
     renderer.shadowMap.needsUpdate = true;
   }
 
   function setReduced(value) {
     reduced = value;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, reduced ? 1 : 1.6));
+    bloomPass.enabled = !reduced;
+
+    renderTarget.dispose();
+    renderTarget = new WebGLRenderTarget(Math.max(1, width), Math.max(1, height), {
+      type: HalfFloatType,
+      samples: reduced ? 0 : 4,
+    });
+    composer = new EffectComposer(renderer, renderTarget);
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+    composer.addPass(vignettePass);
+    composer.addPass(outputPass);
     width = 0;
+
     sun.shadow.dispose();
     sun.shadow.map = null;
-    sun.shadow.mapSize.setScalar(reduced ? 512 : 1024);
+    sun.shadow.mapSize.setScalar(reduced ? 1024 : 2048);
     renderer.shadowMap.needsUpdate = true;
   }
+
   setBiome(initialBiome);
 
-  const pathGeo = new BufferGeometry().setAttribute('position',new Float32BufferAttribute(new Float32Array(51 * 3),3));
+  const pathGeo = new BufferGeometry().setAttribute('position', new Float32BufferAttribute(new Float32Array(51 * 3), 3));
   const trail = new Line(pathGeo, new LineDashedMaterial({
-    color: '#f5dc9a', dashSize: .11, gapSize: .11, transparent: true, opacity: .96,
+    color: '#f5dc9a', dashSize: 0.11, gapSize: 0.11, transparent: true, opacity: 0.96,
   }));
   trail.frustumCulled = false;
   scene.add(trail);
-  const predictionMarker = piece(scene,new SphereGeometry(.028,10,7),new MeshBasicMaterial({ color: '#ffe4a8' }),0,0,0,false);
+  const predictionMarker = piece(scene, new SphereGeometry(0.028, 10, 7), new MeshBasicMaterial({ color: '#ffe4a8' }), 0, 0, 0, false);
   const arrow = arrowModel();
   scene.add(arrow);
-  const impactMark = piece(scene, new CircleGeometry(.043,18),
-    new MeshBasicMaterial({color:'#edba5d',transparent:true,opacity:.92}),0,0,0,false);
+  const impactMark = piece(scene, new CircleGeometry(0.043, 18),
+    new MeshBasicMaterial({ color: '#edba5d', transparent: true, opacity: 0.92 }), 0, 0, 0, false);
   const direction = new Vector3();
-  const defaultAxis = new Vector3(0,0,-1);
+  const defaultAxis = new Vector3(0, 0, -1);
   let previousPreview;
+
   function draw({ angle, power, loaded, preview, active, hit, now, cameraYaw, cameraPitch }) {
     if (canvas.clientWidth !== width || canvas.clientHeight !== height) {
-      width = canvas.clientWidth;
-      height = canvas.clientHeight;
+      width = Math.max(1, canvas.clientWidth);
+      height = Math.max(1, canvas.clientHeight);
+      const pixelRatio = renderer.getPixelRatio();
       renderer.setSize(width, height, false);
-      camera.aspect = width / Math.max(1, height);
+      composer.setPixelRatio(pixelRatio);
+      composer.setSize(width, height);
+      bloomPass.resolution.set(width, height);
+      camera.aspect = width / height;
       camera.updateProjectionMatrix();
     }
-    const lean = Math.max(0,cameraPitch) / 68;
-    camera.position.set(eye.x,eye.y - lean*.032,eye.z - lean*.105);
-    camera.rotation.set(-.119 - cameraPitch * radians,-cameraYaw * radians,0);
-    updateWeather(now,reduced ? .46 : 1);
-    updateBow(angle,power,loaded,now);
+    const lean = Math.max(0, cameraPitch) / 68;
+    camera.position.set(eye.x, eye.y - lean * 0.032, eye.z - lean * 0.105);
+    camera.rotation.set(-0.119 - cameraPitch * radians, -cameraYaw * radians, 0);
+    updateWeather(now, reduced ? 0.46 : 1);
+    updateBow(angle, power, loaded, now);
     if (now - lastShadow > (reduced ? 190 : 95)) {
       renderer.shadowMap.needsUpdate = true;
       lastShadow = now;
@@ -379,12 +438,12 @@ export function createScene3d(canvas, initialBiome) {
       const positions = pathGeo.attributes.position;
       for (let i = 0; i <= 50; i++) {
         const p = preview.position(preview.end * i / 50);
-        positions.setXYZ(i,p.x,p.y,p.z);
+        positions.setXYZ(i, p.x, p.y, p.z);
       }
       positions.needsUpdate = true;
       trail.computeLineDistances();
       const point = preview.impact;
-      predictionMarker.position.set(point.x,point.y+.034,point.z + (preview.rings ? .05 : 0));
+      predictionMarker.position.set(point.x, point.y + 0.034, point.z + (preview.rings ? 0.05 : 0));
     }
     previousPreview = preview;
     arrow.visible = Boolean(active || hit);
@@ -393,11 +452,12 @@ export function createScene3d(canvas, initialBiome) {
       const flight = active?.flight ?? hit.flight;
       const t = active ? Math.min(flight.end, (now - active.started) / 1000) : flight.end;
       const p = flight.position(t), v = flight.direction(t);
-      arrow.position.set(p.x,p.y,p.z + (impactMark.visible ? .013 : 0));
-      arrow.quaternion.setFromUnitVectors(defaultAxis, direction.set(v.x,v.y,v.z).normalize());
-      if (impactMark.visible) impactMark.position.set(p.x,p.y,p.z+.017);
+      arrow.position.set(p.x, p.y, p.z + (impactMark.visible ? 0.013 : 0));
+      arrow.quaternion.setFromUnitVectors(defaultAxis, direction.set(v.x, v.y, v.z).normalize());
+      if (impactMark.visible) impactMark.position.set(p.x, p.y, p.z + 0.017);
     }
-    renderer.render(scene,camera);
+    composer.render();
   }
+
   return { draw, setBiome, setReduced };
 }
