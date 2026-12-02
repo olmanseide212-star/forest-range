@@ -4,11 +4,11 @@ cd "$(dirname "$0")"
 root="$(pwd -P)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 port=4387
-url="http://127.0.0.1:$port/"
+url="http://127.0.0.1:$port/?view=3d"
 label="local.pine-range.web.$port"
 domain="gui/$(id -u)"
 job="$domain/$label"
-state="$root/.local-service"
+state="${PINE_RANGE_STATE_DIR:-$HOME/Library/Caches/local.pine-range}"
 plist="$state/$label.plist"
 
 ready() {
@@ -17,7 +17,11 @@ ready() {
 
 open_range() {
   if [ "${1:-}" != "--serve-only" ]; then
-    /usr/bin/open -a "Google Chrome" "$url"
+    if [ -d "/Applications/Google Chrome.app" ]; then
+      /usr/bin/open -a "Google Chrome" "$url"
+    else
+      /usr/bin/open "$url"
+    fi
   fi
   echo "松林靶场已启动：$url"
 }
@@ -28,16 +32,20 @@ if [ ! -r "$root/dist/index.html" ]; then
 fi
 
 if [ "${1:-}" = "--stop" ]; then
-  /bin/launchctl bootout "$job"
-  exit
+  /bin/launchctl bootout "$job" 2>/dev/null || true
+  exit 0
 fi
 
+needs_bootstrap=0
 if ! /bin/launchctl print "$job" >/dev/null 2>&1; then
-  if ready; then
-    open_range "${1:-}"
-    exit
-  fi
+  needs_bootstrap=1
+elif ! /bin/launchctl print "$job" 2>/dev/null | /usr/bin/grep -Fq "$root/serve.mjs"; then
+  /bin/launchctl bootout "$job" 2>/dev/null || true
+  sleep 0.2
+  needs_bootstrap=1
+fi
 
+if [ "$needs_bootstrap" -eq 1 ]; then
   if command -v node >/dev/null; then
     args=("$(command -v node)" "$root/serve.mjs" "$port")
   elif command -v python3 >/dev/null && python3 -c 'import http.server' >/dev/null 2>&1; then
@@ -71,7 +79,7 @@ fi
 for attempt in {1..50}; do
   if ready; then
     open_range "${1:-}"
-    exit
+    exit 0
   fi
   sleep 0.2
 done

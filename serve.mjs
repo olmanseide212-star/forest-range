@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { open } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
@@ -14,6 +15,8 @@ const mime = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
   '.task': 'application/octet-stream',
 };
 
@@ -22,7 +25,6 @@ const server = createServer(async (request, response) => {
     response.writeHead(405, { Allow: 'GET, HEAD' }).end();
     return;
   }
-  let file;
   try {
     const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
     const path = resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
@@ -30,8 +32,7 @@ const server = createServer(async (request, response) => {
       response.writeHead(404).end();
       return;
     }
-    file = await open(path);
-    const info = await file.stat();
+    const info = await stat(path);
     if (!info.isFile()) {
       response.writeHead(404).end();
       return;
@@ -41,15 +42,16 @@ const server = createServer(async (request, response) => {
       'Content-Length': info.size,
       'Cache-Control': 'no-cache',
     });
-    if (request.method === 'HEAD') response.end();
-    else await pipeline(file.createReadStream(), response);
+    if (request.method === 'HEAD') {
+      response.end();
+      return;
+    }
+    await pipeline(createReadStream(path), response);
   } catch (error) {
     if (!response.destroyed) {
       if (!response.headersSent) response.writeHead(error instanceof URIError ? 400 : 404);
       response.end();
     }
-  } finally {
-    await file?.close();
   }
 });
 
